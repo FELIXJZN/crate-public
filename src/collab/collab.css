@@ -611,3 +611,9 @@ html.ios body { position: relative; -webkit-text-size-adjust: 100%; text-size-ad
 html.ios .tabbar, html.ios .player { left: 0; right: 0; width: auto; max-width: 100vw; }
 html.ios .tab { min-width: 0; }
 html.ios .tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+
+/* ---- Home Screen app shell (same trick as Uplink Radio): pin the page to the real screen,
+   scroll inside it, so nothing rubber-bands or slides and the bars stay put */
+html.ios-standalone { height: var(--app-h, 100%); overflow: hidden; }
+html.ios-standalone body { position: fixed; inset: 0; height: var(--app-h, 100%); overflow-x: hidden; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: none; }

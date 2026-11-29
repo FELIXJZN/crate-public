@@ -389,12 +389,12 @@ async function route() {
   renderTabbar();
   if (hash === "about") {
     showAbout(!!token());
-    window.scrollTo(0, 0);
+    toTop();
     return;
   }
   if (hash.startsWith("s/")) {
     // public project link: works signed in or not
-    window.scrollTo(0, 0);
+    toTop();
     return showShared(hash.slice(2));
   }
   if (!token()) return signedOut();
@@ -438,6 +438,8 @@ window.addEventListener("hashchange", route);
 // ------------------------------------------------------------------ iPhone / iPad tab bar
 // Only in the iOS layout (html.ios, set in index.html when an iPhone or iPad opens the site).
 const IOS = document.documentElement.classList.contains("ios");
+/** Back to the top (in the Home Screen app the page scrolls inside body, not the window). */
+function toTop() { window.scrollTo(0, 0); document.body.scrollTop = 0; }
 const TAB_ICONS = {
   projects: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   library: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3"/>',
@@ -465,7 +467,7 @@ function renderTabbar() {
     bar.append(a);
   }
 }
-if (IOS) window.addEventListener("hashchange", () => { renderTabbar(); window.scrollTo(0, 0); });
+if (IOS) window.addEventListener("hashchange", () => { renderTabbar(); toTop(); });
 
 // ------------------------------------------------------------------ home = my profile
 function projectCard(p) {
@@ -905,7 +907,7 @@ async function showPeople() {
     }
     if (c.saved) {
       const ed = el("button", "btn small ghost", "Edit");
-      ed.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = c.note || ""; em.focus(); window.scrollTo(0, 0); };
+      ed.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = c.note || ""; em.focus(); toTop(); };
       const rm = el("button", "btn small ghost", "Remove");
       rm.onclick = async () => {
         if (!confirm(`Remove ${c.name || c.email} from your contacts?`)) return;
@@ -914,7 +916,7 @@ async function showPeople() {
       acts.append(ed, rm);
     } else {
       const sv = el("button", "btn small ghost", "Add note");
-      sv.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = ""; nt.focus(); window.scrollTo(0, 0); };
+      sv.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = ""; nt.focus(); toTop(); };
       acts.append(sv);
     }
     r.append(acts);
@@ -1903,6 +1905,7 @@ function versionQueue(p) {
     pid: p.id, hash: v.audio.hash, vn: v.n,
     title: `${p.name} · v${v.n}`, sub: `${nameOf(v.by)} · ${v.audio.name}`,
     peaks: v.audio.peaks || [], duration: v.audio.duration || 0,
+    project: p.name, by: nameOf(v.by), cover: (p.release && p.release.cover) || "",
   }));
 }
 
@@ -1921,9 +1924,31 @@ async function playItem(queue, i, keepTime) {
   }
   try { await player.audio.play(); } catch {}
   renderPlayer();
-  if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: it.title, artist: it.sub, album: "Crate" });
-  }
+  lockScreen(it);
+}
+
+/** Lock screen / Control Center / headphones: title, cover art, play state and a scrubber. */
+function lockScreen(it) {
+  if (!("mediaSession" in navigator) || !window.MediaMetadata || !it) return;
+  const art = new URL(it.cover ? coverUrl(it.cover) : "/collab/img/icon-512.png", location.href).href;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: it.vn ? `v${it.vn}${it.by ? " · " + it.by : ""}` : it.title,
+      artist: it.project || it.sub || "",
+      album: "Crate",
+      artwork: [{ src: art, sizes: "512x512", type: it.cover ? "image/jpeg" : "image/png" }],
+    });
+  } catch {}
+}
+let lastPos = 0;
+function lockPosition(force) {
+  if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
+  const a = player.audio, d = a.duration;
+  if (!d || !isFinite(d)) return;
+  const now = Date.now();
+  if (!force && now - lastPos < 1000) return;
+  lastPos = now;
+  try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(a.currentTime, d), playbackRate: a.playbackRate || 1 }); } catch {}
 }
 
 function togglePlay() {
@@ -2077,9 +2102,32 @@ function renderPlayer() {
   };
   requestAnimationFrame(player.paint);
 }
-player.audio.addEventListener("timeupdate", () => player.paint && player.paint());
-player.audio.addEventListener("play", () => player.paint && player.paint());
-player.audio.addEventListener("pause", () => player.paint && player.paint());
+player.audio.addEventListener("timeupdate", () => { player.paint && player.paint(); lockPosition(); });
+player.audio.addEventListener("play", () => { player.paint && player.paint(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; });
+player.audio.addEventListener("pause", () => { player.paint && player.paint(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; });
+player.audio.addEventListener("loadedmetadata", () => lockPosition(true));
+player.audio.addEventListener("seeked", () => lockPosition(true));
+
+// The connection can drop mid-song (Wi-Fi to 4G, a dead spot, the phone locked for a while).
+// Like Uplink Radio: get a fresh link and carry on from the same spot instead of just stopping.
+let stallT = 0, retries = 0;
+async function recover(why) {
+  const it = player.queue[player.i];
+  if (!it || !player.audio.src || retries >= 3) return;
+  retries++;
+  const at = player.audio.currentTime || 0, wasPlaying = !player.audio.paused || why === "error";
+  delete player.urls[it.pid + ":" + it.hash];
+  try {
+    player.audio.src = await playUrl(it.pid, it.hash);
+    player.audio.addEventListener("loadedmetadata", () => { player.audio.currentTime = at; }, { once: true });
+    if (wasPlaying) await player.audio.play().catch(() => {});
+  } catch {}
+}
+player.audio.addEventListener("error", () => { if (player.audio.error && player.audio.error.code !== 1) recover("error"); });
+player.audio.addEventListener("stalled", () => { clearTimeout(stallT); stallT = setTimeout(() => recover("stalled"), 10000); });
+player.audio.addEventListener("playing", () => { clearTimeout(stallT); retries = 0; });
+player.audio.addEventListener("waiting", () => { clearTimeout(stallT); stallT = setTimeout(() => { if (!player.audio.paused) recover("waiting"); }, 15000); });
+window.addEventListener("online", () => { if (player.waiting && !player.audio.paused) recover("online"); });
 player.audio.addEventListener("ended", () => { player.paint && player.paint(); });
 for (const ev of ["progress", "loadedmetadata", "canplay", "canplaythrough", "playing", "seeking"]) {
   player.audio.addEventListener(ev, () => { if (ev === "playing" || ev === "canplay") player.waiting = false; player.paint && player.paint(); });
@@ -2095,7 +2143,7 @@ if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("pause", () => player.audio.pause());
   navigator.mediaSession.setActionHandler("previoustrack", () => playItem(player.queue, player.i - 1));
   navigator.mediaSession.setActionHandler("nexttrack", () => playItem(player.queue, player.i + 1));
-  navigator.mediaSession.setActionHandler("seekto", (d) => { player.audio.currentTime = d.seekTime; });
+  navigator.mediaSession.setActionHandler("seekto", (d) => { player.audio.currentTime = d.seekTime; lockPosition(true); });
 }
 
 /** Waveform + length of an audio file, in the browser (skipped for very big files). */

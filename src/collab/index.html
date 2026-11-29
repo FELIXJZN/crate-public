@@ -22,7 +22,19 @@
       if (ios) {
         var c = document.documentElement.classList;
         c.add("ios", pad && !phone ? "ios-pad" : "ios-phone");
-        if (navigator.standalone) c.add("ios-standalone");
+        if (navigator.standalone) {
+          c.add("ios-standalone");
+          // Home Screen app: iOS reports the page 47 pt short (it leaves out the status bar) and clips
+          // at that height, so pin the page to the real screen height (same fix as Uplink Radio)
+          var fit = function () {
+            var land = window.innerWidth > window.innerHeight;
+            var h = Math.max(land ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height), window.innerHeight);
+            document.documentElement.style.setProperty("--app-h", h + "px");
+          };
+          fit();
+          window.addEventListener("resize", fit);
+          window.addEventListener("orientationchange", function () { setTimeout(fit, 300); });
+        }
       }
     })();
   </script>
