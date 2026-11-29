@@ -27,3 +27,5 @@ base64 = "0.22"
 getrandom = "0.3"
 futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
+# writes release tags (title, artist, ISRC, cover…) into the final master on download
+lofty = "0.22"

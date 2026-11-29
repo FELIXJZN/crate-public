@@ -33,6 +33,12 @@ async function mediaFor(p, force) {
 }
 
 const blobUrls = new Map();
+/** Play a file on this PC straight from disk (streamed, with seeking), instead of reading
+ *  the whole file into memory: 34 WAV stems would otherwise take over 1 GB. */
+function diskUrl(path) {
+  return TAURI?.core?.convertFileSrc ? TAURI.core.convertFileSrc(path) : null;
+}
+
 async function bytesUrl(key, cmd, args, name) {
   if (blobUrls.has(key)) return blobUrls.get(key);
   const buf = await inv(cmd, args);
@@ -74,12 +80,28 @@ function peaksOf(key, getBytes, size) {
 }
 
 /** Waveform + length of a file on this PC: WAV is read in Rust (light), others decoded here. */
+// waveforms of files on this PC survive restarts (keyed by path + size + date)
+const PEAK_KEY = "crate.peaks.v1";
+let peakStore = loadJ(PEAK_KEY);
+function peakSave(key, v) {
+  peakStore[key] = [Date.now(), v.duration || 0, (v.peaks || []).map((x) => x.toString(16).padStart(2, "0")).join("")];
+  const keys = Object.keys(peakStore);
+  if (keys.length > 3000) keys.sort((a, b) => peakStore[a][0] - peakStore[b][0]).slice(0, keys.length - 2500).forEach((k) => delete peakStore[k]);
+  saveJ(PEAK_KEY, peakStore);
+}
 function filePeaks(s) {
-  const key = `fp:${s.path}:${s.modified}`;
+  const key = `fp:${s.path}:${s.size}:${s.modified}`;
   if (peakCache.has(key)) return peakCache.get(key);
+  const hit = peakStore[key];
+  if (hit && hit[2]) {
+    const v = Promise.resolve({ duration: hit[1], peaks: hexPeaks(hit[2]) });
+    peakCache.set(key, v);
+    return v;
+  }
   const pr = inv("audio_peaks", { path: s.path })
     .then(([duration, peaks]) => ({ duration, peaks }))
-    .catch(() => (s.size > 200 * 1024 * 1024 ? { duration: 0, peaks: [] } : inv("audio_file", { path: s.path }).then(analyseBytes).then((a) => ({ duration: a.duration, peaks: hexPeaks(a.peaks) }))));
+    .catch(() => (s.size > 60 * 1024 * 1024 ? { duration: 0, peaks: [] } : inv("audio_file", { path: s.path }).then(analyseBytes).then((a) => ({ duration: a.duration, peaks: hexPeaks(a.peaks) }))))
+    .then((v) => { if (v.peaks && v.peaks.length) peakSave(key, v); return v; });
   peakCache.set(key, pr);
   return pr;
 }
@@ -114,6 +136,42 @@ async function signedPlay(pid, hash) {
   const j = await cc("POST", `/projects/${pid}/play`, { hash });
   return serverBase() + j.url;
 }
+
+// ------------------------------------------------------------------ audio cache
+// Bounces and stems from Collab are kept on disk by hash (LRU, ~4 GB): the second play is
+// instant and works offline. First play streams right away and fills the cache meanwhile.
+const CACHE_GB = 4;
+const cacheUrls = new Map();
+async function cachedPlay(pid, hash, name) {
+  if (cacheUrls.has(hash)) return cacheUrls.get(hash);
+  try {
+    const buf = await inv("audio_cache_get", { hash });
+    const url = URL.createObjectURL(new Blob([buf], { type: mimeOf(name || "") }));
+    cacheUrls.set(hash, url);
+    return url;
+  } catch {}
+  const url = await signedPlay(pid, hash);
+  inv("audio_cache_fill", { hash, url, limitGb: CACHE_GB }).catch((e) => console.warn("cache", e));
+  return url;
+}
+
+async function cacheInfo() {
+  const el2 = $("set-cache");
+  if (!el2) return;
+  try {
+    const [bytes, n] = await inv("audio_cache_info");
+    el2.textContent = `${fmtBytes(bytes)} in ${n} file${n === 1 ? "" : "s"} (max ${CACHE_GB} GB, least recently played goes first)`;
+  } catch (e) { el2.textContent = String(e); }
+}
+setInterval(() => { if (!document.hidden && !$("settings")?.classList.contains("hidden")) cacheInfo(); }, 3000);
+document.addEventListener("click", async (e) => {
+  if (e.target?.id !== "set-cache-clear") return;
+  const n = await inv("audio_cache_clear").catch(() => 0);
+  for (const u of cacheUrls.values()) URL.revokeObjectURL(u);
+  cacheUrls.clear();
+  toast(`Cache cleared (${n} files)`);
+  cacheInfo();
+});
 
 // ------------------------------------------------------------------ small player
 const ap = { audio: new Audio(), title: "", sub: "" };
@@ -185,7 +243,8 @@ function renderSection(p, v) {
     play.onclick = async () => {
       try {
         const key = `v:${p.path}#${v.n}:${v.audio.file}`;
-        apPlay(await bytesUrl(key, "version_audio", { path: p.path, n: v.n }, v.audio.name), `${p.name} · v${v.n}`, v.audio.name,
+        const stored = await inv("version_audio_path", { path: p.path, n: v.n });
+        apPlay(diskUrl(stored) || (await bytesUrl(key, "version_audio", { path: p.path, n: v.n }, v.audio.name)), `${p.name} · v${v.n}`, v.audio.name,
           peaksOf(key, () => inv("version_audio", { path: p.path, n: v.n }), v.audio.size));
       }
       catch (e) { toast(String(e), 5000); }
@@ -296,7 +355,7 @@ function stemsPanel(p) {
       title: p.name,
       stems: m.stems.map((s) => ({
         name: s.name,
-        url: () => bytesUrl(`f:${s.path}:${s.modified}`, "audio_file", { path: s.path }, s.name),
+        url: async () => diskUrl(s.path) || bytesUrl(`f:${s.path}:${s.modified}`, "audio_file", { path: s.path }, s.name),
         loadPeaks: () => filePeaks(s),
       })),
       onPlay: () => ap.audio.pause(),
@@ -347,14 +406,14 @@ function remoteMedia(id, rp, v) {
   const box = el("div", "pj-remote-media");
   if (v.audio) {
     const b = el("button", "btn btn-small", `▶ ${v.audio.name}`);
-    b.onclick = async () => { try { apPlay(await signedPlay(id, v.audio.hash), `${rp.name} · v${v.n}`, v.audio.name, v.audio.peaks || []); } catch (e) { toast(String(e)); } };
+    b.onclick = async () => { try { apPlay(await cachedPlay(id, v.audio.hash, v.audio.name), `${rp.name} · v${v.n}`, v.audio.name, v.audio.peaks || []); } catch (e) { toast(String(e)); } };
     box.append(b);
   }
   if ((v.stems || []).length) {
     box.append(stemStack({
       key: `${id}#${v.n}`,
       title: rp.name,
-      stems: v.stems.map((s) => ({ name: s.name, peaks: s.peaks || [], duration: s.duration || 0, url: () => signedPlay(id, s.hash) })),
+      stems: v.stems.map((s) => ({ name: s.name, peaks: s.peaks || [], duration: s.duration || 0, url: () => cachedPlay(id, s.hash, s.name) })),
       onPlay: () => ap.audio.pause(),
     }));
   }
@@ -408,8 +467,17 @@ function releasePanel(id, rp, editing) {
   const master = withAudio.find((v) => v.n === r.master) || withAudio[0];
   if (master) {
     const pl = el("button", "btn btn-accent", `▶ Final master (v${master.n})`);
-    pl.onclick = async () => { try { apPlay(await signedPlay(id, master.audio.hash), `${r.title || rp.name} · final master`, master.audio.name, master.audio.peaks || []); } catch (e) { toast(String(e)); } };
+    pl.onclick = async () => { try { apPlay(await cachedPlay(id, master.audio.hash, master.audio.name), `${r.title || rp.name} · final master`, master.audio.name, master.audio.peaks || []); } catch (e) { toast(String(e)); } };
     btns.append(pl);
+    const dl = el("button", "btn", "⤓ Download with tags");
+    dl.title = "The final master with title, artists, ISRC, cover… written into the file";
+    dl.onclick = async () => {
+      try {
+        const j = await cc("POST", `/projects/${id}/play`, { hash: master.audio.hash, download: true, tagged: true });
+        openUrl(serverBase() + j.url);
+      } catch (e) { toast(String(e), 5000); }
+    };
+    btns.append(dl);
   }
   for (const l of r.links || []) {
     const b = el("button", "btn", l.name || "Link");
@@ -520,3 +588,16 @@ async function kofiSetup() {
   } catch {}
 }
 if (typeof IS_DESKTOP !== "undefined" && IS_DESKTOP) setTimeout(kofiSetup, 3000);
+
+// ------------------------------------------------------------------ error log
+// Errors in the screens go to crate.log too (Settings → Open the log folder).
+if (typeof IS_DESKTOP !== "undefined" && IS_DESKTOP) {
+  const send = (m) => inv("app_log", { msg: String(m).slice(0, 2000) }).catch(() => {});
+  window.addEventListener("error", (e) => send(`${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => send(`unhandled: ${e.reason?.stack || e.reason}`));
+  document.addEventListener("click", async (e) => {
+    if (e.target?.id !== "set-logs") return;
+    const p = await inv("app_log_path").catch(() => null);
+    if (p) inv("reveal", { path: p }).catch((err) => toast(String(err)));
+  });
+}

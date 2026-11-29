@@ -1,6 +1,8 @@
 //! Crate desktop app: version history of your DAW projects (every save is kept)
 //! and Crate Collab (send versions to collaborators, get theirs back).
 
+mod applog;
+mod cache;
 mod collab;
 mod presence;
 mod projects;
@@ -126,6 +128,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            applog::init(app.handle());
             projects::init(app.handle())?;
             collab::init(app.handle())?;
             // Discord Rich Presence (built in; does nothing if Discord isn't running)
@@ -159,6 +162,12 @@ pub fn run() {
             projects::version_audio,
             projects::audio_file,
             projects::audio_peaks,
+            cache::audio_cache_get,
+            applog::app_log,
+            applog::app_log_path,
+            cache::audio_cache_fill,
+            cache::audio_cache_info,
+            cache::audio_cache_clear,
             projects::pick_audio,
             projects::pick_image,
             collab::collab_push_audio,

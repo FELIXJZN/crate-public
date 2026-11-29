@@ -814,3 +814,9 @@ body:has(.app-player:not(.hidden)) .pj-detail { padding-bottom: 90px; }
 .pj-fold > summary::-webkit-details-marker { display: none; }
 .pj-fold[open] > summary { margin-bottom: 6px; }
 .pj-fold-body { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ---------- Windows "reduce animations" setting */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+  .snow { display: none !important; }
+}

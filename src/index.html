@@ -108,7 +108,7 @@
       </select>
         </div>
         <label class="check" title="From 1 December to 6 January Crate wears the Christmas theme, then goes back to yours"><input type="checkbox" id="set-seasonal" /> Holiday themes — Christmas look in the holidays</label>
-        <label class="check"><input type="checkbox" id="set-lowpower" /> Low power mode — no blur, shadows or animations (for slower PCs)</label>
+        <label class="check"><input type="checkbox" id="set-lowpower" /> Low power mode — no blur, shadows, snow or animations, lighter waveforms (for slower PCs; on by itself with 4 threads or 4 GB RAM or less)</label>
       </div>
 
       <div class="set-group">
@@ -156,6 +156,14 @@
         </div>
         <p class="hint" id="set-channel-hint">Demo builds are for testing. Picking Stable or Demo offers to switch right away (also back to an older Stable).</p>
         <div id="set-channel-switch" class="channel-switch hidden"></div>
+      </div>
+
+      <div class="set-group">
+        <h3>Audio cache</h3>
+        <p class="hint">Bounces and stems you played from Collab are kept on this PC, so playing them again is instant and works offline.</p>
+        <p class="hint" id="set-cache">…</p>
+        <button id="set-cache-clear" class="btn">Clear the cache</button>
+        <button id="set-logs" class="btn" title="crate.log: crashes and errors, handy when something goes wrong">Open the log folder</button>
       </div>
 
       <div class="set-group">

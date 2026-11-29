@@ -256,7 +256,8 @@
       const tick = (now) => {
         if (!st.playing) return;
         st.raf = requestAnimationFrame(tick);
-        if (now - last < 50) return; // ~20 fps is smooth enough for waveforms and much lighter
+        // ~20 fps is smooth enough for waveforms; ~8 fps in low-power mode
+        if (now - last < (document.documentElement.classList.contains("lowpower") ? 120 : 50)) return;
         last = now;
         const mr = master();
         st.t = mr.a.currentTime;

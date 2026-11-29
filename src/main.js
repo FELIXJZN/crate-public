@@ -227,7 +227,8 @@ if (IS_DESKTOP) {
 // ------------------------------------------------------------------ low power mode
 // Blur (backdrop-filter) and animations are the heaviest things for WebView2 on
 // older or integrated GPUs. Default: on for PCs with 4 or fewer CPU threads.
-if (settings.lowPower === undefined) settings.lowPower = (navigator.hardwareConcurrency || 8) <= 4;
+// on by itself for slower PCs: 4 threads or less, or 4 GB RAM or less (deviceMemory is rounded down)
+if (settings.lowPower === undefined) settings.lowPower = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4;
 const applyLowPower = () => document.documentElement.classList.toggle("lowpower", !!settings.lowPower);
 $("set-lowpower").checked = settings.lowPower;
 $("set-seasonal").checked = settings.seasonal !== false;
