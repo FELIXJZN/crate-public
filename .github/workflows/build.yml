@@ -123,7 +123,8 @@ jobs:
   release:
     name: release (signed, auto-update)
     needs: new-version
-    if: needs.new-version.outputs.new == 'true'
+    # only once the repo has its own updater key (variable TAURI_UPDATER_PUBKEY + signing secrets)
+    if: needs.new-version.outputs.new == 'true' && vars.TAURI_UPDATER_PUBKEY != ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

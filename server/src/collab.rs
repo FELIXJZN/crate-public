@@ -3451,7 +3451,12 @@ pub fn router(c: SharedCollab, web_dir: PathBuf) -> Router {
 mod tests {
     use super::*;
 
+    /// Tests run in parallel and the settings are process-wide: one at a time here,
+    /// or one test's CRATE_COLLAB_DIR ends up in another test's config.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn cfg(dir: &std::path::Path) -> CollabConfig {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("CF_TEAM", "example-team");
         std::env::set_var("CF_AUD", "aud");
         std::env::set_var("CRATE_COLLAB_DIR", dir.to_string_lossy().to_string());
