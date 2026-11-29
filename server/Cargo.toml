@@ -7,6 +7,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+fs4 = { version = "0.13", features = ["sync"] }
 libc = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # zip needs a deflate backend; flate2's default is the pure-Rust one (no C toolchain on Windows CI)

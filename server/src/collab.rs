@@ -66,6 +66,11 @@ pub struct CollabConfig {
     /// held to this many bytes per second, so one big file doesn't choke the home line and
     /// the site stays usable. CRATE_TRANSFER_MBPS (megabit/s), default 16; 0 = no limit.
     pub transfer_bps: u64,
+    /// Copies of recently played files on the server's own disk, so playback doesn't wait on the
+    /// network storage (e.g. a Hetzner Storage Box). CRATE_CACHE_DIR (default: temp folder),
+    /// CRATE_CACHE_GB (default 10; 0 = off).
+    pub cache_dir: Option<PathBuf>,
+    pub cache_bytes: u64,
     pub public_url: String,
     pub cf_team: String,
     pub cf_aud: String,
@@ -143,10 +148,18 @@ impl CollabConfig {
         }
         let transfer_bps = env("CRATE_TRANSFER_MBPS").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0).max(0.0);
         let transfer_bps = (transfer_bps * 1_000_000.0 / 8.0) as u64;
+        let cache_gb = env("CRATE_CACHE_GB").and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0).max(0.0);
+        let cache_dir = if cache_gb > 0.0 {
+            Some(env("CRATE_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("crate-cache")))
+        } else {
+            None
+        };
         Some(CollabConfig {
             dir,
             demo,
             transfer_bps,
+            cache_dir,
+            cache_bytes: (cache_gb * 1e9) as u64,
             public_url: env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.evrytkn.com".into()),
             cf_team: cf_team.trim_end_matches(".cloudflareaccess.com").to_string(),
             cf_aud,
@@ -469,6 +482,10 @@ pub struct Collab {
     /// One shared lane for big transfers: when the lane is next free. All downloads and
     /// playback together stay under transfer_bps, so the site itself keeps answering.
     lane: Arc<std::sync::Mutex<std::time::Instant>>,
+    /// Playback has its own lane, so pressing play never queues behind a download or stems.
+    play_lane: Arc<std::sync::Mutex<std::time::Instant>>,
+    /// files being copied into the local cache right now
+    warming: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The server's own project history (the share), so owners can send versions from it.
     store: Option<crate::Store>,
 }
@@ -526,6 +543,8 @@ impl Collab {
             shared: Mutex::new(HashMap::new()),
             keys: Mutex::new((0, HashMap::new())),
             lane: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            play_lane: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            warming: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(8)).build().unwrap(),
             store,
         })
@@ -541,6 +560,48 @@ impl Collab {
 
     fn blob(&self, hash: &str) -> PathBuf {
         self.cfg.dir.join("blobs").join(hash)
+    }
+
+    // -------------------------------------------------------------- local play cache
+
+    /// The local copy of a file, if there is one (and marks it as just used).
+    fn cached(&self, hash: &str) -> Option<PathBuf> {
+        let p = self.cfg.cache_dir.as_ref()?.join(hash);
+        let f = std::fs::File::options().write(true).open(&p).ok()?;
+        let _ = f.set_modified(std::time::SystemTime::now()); // least recently used goes first
+        Some(p)
+    }
+
+    /// Copy a file from the storage to the local disk in the background (once at a time per file),
+    /// then drop the least recently used copies until the cache fits.
+    fn warm(self: &Arc<Self>, hash: &str) {
+        let Some(dir) = self.cfg.cache_dir.clone() else { return };
+        if dir.join(hash).exists() || !self.warming.lock().unwrap().insert(hash.to_string()) {
+            return;
+        }
+        let (c, hash) = (self.clone(), hash.to_string());
+        tokio::spawn(async move {
+            let src = c.blob(&hash);
+            let size = tokio::fs::metadata(&src).await.map(|m| m.len()).unwrap_or(0);
+            let room = |dir: &std::path::Path| fs4::available_space(dir).map(|free| free > size + 2_000_000_000).unwrap_or(false);
+            if size > 0 && size <= c.cfg.cache_bytes && tokio::fs::create_dir_all(&dir).await.is_ok() && room(&dir) {
+                let tmp = dir.join(format!(".{hash}.part"));
+                let t0 = std::time::Instant::now();
+                match tokio::fs::copy(&src, &tmp).await {
+                    Ok(_) => {
+                        let _ = tokio::fs::rename(&tmp, dir.join(&hash)).await;
+                        log(format!("cached {} MB locally in {:.1}s", size / 1_000_000, t0.elapsed().as_secs_f32()));
+                    }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        log(format!("couldn't cache a file locally: {e}"));
+                    }
+                }
+                let max = c.cfg.cache_bytes;
+                let _ = tokio::task::spawn_blocking(move || trim_cache(&dir, max)).await;
+            }
+            c.warming.lock().unwrap().remove(&hash);
+        });
     }
 
     // -------------------------------------------------------------- tokens
@@ -2562,6 +2623,7 @@ async fn upload_audio(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
     let peaks: Vec<u8> = (0..q.peaks.len() / 2)
         .take(400)
         .filter_map(|i| q.peaks.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
@@ -2693,8 +2755,17 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.contains(&hash)).unwrap_or(false) {
         return Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag).body(Body::empty()).unwrap();
     }
-    let Ok(mut f) = tokio::fs::File::open(c.blob(&hash)).await else { return err(StatusCode::NOT_FOUND, "File is missing on the server") };
+    // local copy if we have one; otherwise read from the storage and make a local copy for next time
+    let (path, source) = match c.cached(&hash) {
+        Some(p) => (p, "cache"),
+        None => {
+            c.warm(&hash);
+            (c.blob(&hash), "storage")
+        }
+    };
+    let Ok(mut f) = tokio::fs::File::open(&path).await else { return err(StatusCode::NOT_FOUND, "File is missing on the server") };
     let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let download = B64.decode(&q.n).map(|n| !n.is_empty()).unwrap_or(false);
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| parse_range(v, len));
     let (start, end, status) = match range {
         Some((a, b)) => (a, b, StatusCode::PARTIAL_CONTENT),
@@ -2711,9 +2782,13 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
     if f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "Can't read the file");
     }
-    let body = Body::from_stream(paced(tokio_util::io::ReaderStream::with_capacity(f.take(end - start + 1), 64 * 1024), c.cfg.transfer_bps, c.lane.clone()));
+    // playback: its own lane, and the first 2 MB go out at full speed so it starts at once;
+    // downloads share the download lane. Big reads (1 MB) so network storage isn't asked 64 KB at a time.
+    let (lane, free) = if download { (c.lane.clone(), 0) } else { (c.play_lane.clone(), 2 * 1024 * 1024) };
+    let body = Body::from_stream(paced_after(tokio_util::io::ReaderStream::with_capacity(f.take(end - start + 1), 1024 * 1024), c.cfg.transfer_bps, lane, free));
     let mut r = Response::builder()
         .status(status)
+        .header("x-crate-source", source)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, end - start + 1)
@@ -2852,10 +2927,22 @@ fn paced<S>(s: S, bps: u64, lane: Arc<std::sync::Mutex<std::time::Instant>>) -> 
 where
     S: futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>,
 {
+    paced_after(s, bps, lane, 0)
+}
+
+/// Like `paced`, but the first `free` bytes go out unthrottled (a quick start for playback).
+fn paced_after<S>(s: S, bps: u64, lane: Arc<std::sync::Mutex<std::time::Instant>>, free: u64) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>,
+{
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     s.then(move |chunk| {
         let lane = lane.clone();
+        let sent = sent.clone();
         async move {
-            if bps > 0 {
+            let n = chunk.as_ref().map(|b| b.len() as u64).unwrap_or(0);
+            let before = sent.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            if bps > 0 && before >= free {
                 if let Ok(b) = &chunk {
                     let cost = Duration::from_secs_f64(b.len() as f64 / bps as f64);
                     let start = {
@@ -2873,6 +2960,26 @@ where
             chunk
         }
     })
+}
+
+/// Delete the least recently used cached files until the cache is under `max` bytes.
+fn trim_cache(dir: &std::path::Path, max: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path())))
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
 }
 
 /// "bytes=a-b" / "bytes=a-" / "bytes=-n" → inclusive (start, end), clamped to the file.
@@ -2986,6 +3093,7 @@ async fn upload_version_stem(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
     let peaks: Vec<u8> = (0..q.peaks.len() / 2)
         .take(400)
         .filter_map(|i| q.peaks.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
@@ -3287,6 +3395,7 @@ async fn upload_stem(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
     let mut d = c.data.write().await;
     let Some(r) = d.projects.get_mut(&id).and_then(|p| p.requests.iter_mut().find(|r| r.id == rid)) else {
         return err(StatusCode::NOT_FOUND, "Request not found");
@@ -3593,6 +3702,11 @@ pub fn router(c: SharedCollab, web_dir: PathBuf) -> Router {
 }
 
 #[cfg(test)]
+fn tests_cfg(dir: &std::path::Path) -> CollabConfig {
+    tests::cfg(dir)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3600,7 +3714,7 @@ mod tests {
     /// or one test's CRATE_COLLAB_DIR ends up in another test's config.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn cfg(dir: &std::path::Path) -> CollabConfig {
+    pub(super) fn cfg(dir: &std::path::Path) -> CollabConfig {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("CF_TEAM", "example-team");
         std::env::set_var("CF_AUD", "aud");
@@ -3836,3 +3950,61 @@ mod tag_tests {
         let _ = std::fs::remove_file(p);
     }
 }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn plays_come_from_a_local_copy_and_the_oldest_copies_go_first() {
+        let root = std::env::temp_dir().join(format!("crate-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = super::tests_cfg(&root.join("data"));
+        cfg.cache_dir = Some(root.join("cache"));
+        cfg.cache_bytes = 1_000_000_000;
+        let c = Collab::new(cfg, None);
+        std::fs::create_dir_all(root.join("data/blobs")).unwrap();
+        let hash = "a".repeat(64);
+        std::fs::write(c.blob(&hash), vec![7u8; 300_000]).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            assert!(c.cached(&hash).is_none());
+            c.warm(&hash);
+            for _ in 0..100 {
+                if c.cached(&hash).is_some() && c.warming.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let p = c.cached(&hash).expect("a local copy");
+            assert_eq!(std::fs::read(p).unwrap().len(), 300_000);
+        });
+        // LRU: three files of 100 bytes, room for two → the least recently used one goes
+        let d = root.join("lru");
+        std::fs::create_dir_all(&d).unwrap();
+        for (i, n) in ["old", "mid", "new"].iter().enumerate() {
+            std::fs::write(d.join(n), [0u8; 100]).unwrap();
+            let t = std::time::SystemTime::now() - Duration::from_secs(100 - i as u64 * 10);
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(t).unwrap();
+        }
+        trim_cache(&d, 200);
+        assert!(!d.join("old").exists() && d.join("mid").exists() && d.join("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playback_starts_at_full_speed() {
+        use futures_util::StreamExt;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            // 2 MB at 1 MB/s would take 2 s paced; with 2 MB free it's instant
+            let chunks: Vec<std::io::Result<axum::body::Bytes>> = (0..2).map(|_| Ok(axum::body::Bytes::from(vec![0u8; 1024 * 1024]))).collect();
+            let lane = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+            let t0 = std::time::Instant::now();
+            let n = paced_after(futures_util::stream::iter(chunks), 1_000_000, lane, 2 * 1024 * 1024).count().await;
+            assert_eq!(n, 2);
+            assert!(t0.elapsed() < Duration::from_millis(300), "{:?}", t0.elapsed());
+        });
+    }
+}
+
