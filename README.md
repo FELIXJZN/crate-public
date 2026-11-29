@@ -2,6 +2,8 @@
 
 Splice Studio used to keep every version of your projects and let you share them with collaborators. It shut down in 2023. **Crate brings that back, made for FL Studio**, and you can host it yourself.
 
+> **Developers who make music: we're looking for you.** Crate is open source (AGPL-3.0), written in **Rust** (Tauri 2 + axum) with plain **HTML/CSS/JS** screens, no framework. Small codebase, real users, lots of room to shape it. Jump to [Start here](#start-here) or say hi on X: [@CrateEverytkn](https://x.com/CrateEverytkn).
+
 - **Every save is a version.** Crate watches your project folders; every Ctrl+S in FL keeps a copy. Timeline per project, ★ star the good ones, notes, "open as copy", "make current".
 - **It reads your .flp.** Per version: BPM, plugins, channels and samples, and what changed since the last one (`+ Vital`, `− 3 samples`, `BPM 150 → 155`).
 - **Renders and stems.** Keep a render with a version and play it in the app. Stems exported with FL's "Split mixer tracks" are found next to the project, play together as a stack (mute / solo / volume per stem) and can upload to Collab automatically.
@@ -40,11 +42,35 @@ cargo test -p crate-core -p crate-server
 
 Signed app updates need your own key pair: see "App updates" in [docs/DEPLOY-SERVER.md](docs/DEPLOY-SERVER.md).
 
-## Helping out
+## Start here
 
-Help is very welcome: bug reports, ideas, code, testing with other FL versions and other DAWs. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Read [SECURITY.md](SECURITY.md) first instead of opening a public issue.
+**Tech stack**
 
-Roadmap ideas: sample-accurate stem playback (native audio engine), comments on the exact second, A/B between versions, client approvals, a VST that sends a bounce to Crate, iPhone/iPad app.
+| Where | What |
+|---|---|
+| Desktop app | Tauri 2 (Rust) + plain HTML/CSS/JS in `src/` |
+| Server | Rust, axum, tokio; one JSON file + content-addressed files on disk |
+| FL Studio reading | `core/`: our own `.flp` reader (BPM, plugins, channels, samples) |
+| Website | `src/collab/`: plain JS, served by the server |
+| Tests / CI | `cargo test`, GitHub Actions (Windows installer, Linux, Docker image) |
+
+**Your first 15 minutes**
+
+1. Skim the "Parts" table above: three parts, one repo.
+2. Run the tests: `cargo test -p crate-core -p crate-server`. No FL Studio needed.
+3. Run the server locally (`cargo run -p crate-server`) and open the Collab site, or the app with `npx tauri dev`.
+4. Pick an issue labelled [**good first issue**](https://github.com/FELIXJZN/crate-public/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Comment on it so nobody does the same work twice.
+5. Open a pull request. Small and focused beats big and perfect.
+
+**Bigger things we'd love help with:** a macOS build, sample-accurate stem playback (native audio engine), splitting the big files into modules. See issues labelled [**help wanted**](https://github.com/FELIXJZN/crate-public/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+
+**Not a coder?** Bug reports, testing with other FL versions and other DAWs, and ideas from your own workflow help just as much. Read [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Read [SECURITY.md](SECURITY.md) first instead of opening a public issue.
+
+**Talk to us:** open an issue, or DM [@CrateEverytkn](https://x.com/CrateEverytkn) on X.
+
+## Roadmap ideas
+
+Sample-accurate stem playback (native audio engine), comments on the exact second, A/B between versions, client approvals, a VST that sends a bounce to Crate, iPhone/iPad app.
 
 ## Licence
 
