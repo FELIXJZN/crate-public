@@ -599,3 +599,15 @@ body { background: radial-gradient(1200px 500px at 50% -200px, rgba(255, 80, 50,
 .btn, .chip, .toast, .pbtn, .ptab, .rel-btns .btn, .rel-cover-btn, .contact .tag, .shared-ver .chip, .vplay, .kofi-btn { border-radius: 5px; }
 .pbtn.big { border-radius: 6px; }
 html.xmas .top::after { box-shadow: none; }
+
+/* ---- keep every page exactly as wide as the screen (long file names used to stretch it,
+   which made iPhone Safari zoom out and slide sideways) */
+body { overflow-wrap: anywhere; }
+main, .card, .pl > *, .lib-card, .ver, .inbox-item, li { min-width: 0; }
+.lib-card b, .ptitle, .psub, .stack-name { max-width: 100%; }
+img, canvas, video, svg, input, select, textarea { max-width: 100%; }
+html.ios, html.ios body { width: 100%; max-width: 100%; overflow-x: hidden; overscroll-behavior-x: none; }
+html.ios body { position: relative; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html.ios .tabbar, html.ios .player { left: 0; right: 0; width: auto; max-width: 100vw; }
+html.ios .tab { min-width: 0; }
+html.ios .tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
