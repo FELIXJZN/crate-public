@@ -10,7 +10,7 @@
 
 services:
   crate:
-    image: ghcr.io/${GHCR_OWNER:-your-github-name}/crate-server:${CRATE_IMAGE_TAG:-latest}
+    image: ghcr.io/${GHCR_IMAGE:-your-github-name/crate}-server:${CRATE_IMAGE_TAG:-latest}
     # or build from source instead of pulling:
     # build: .
     container_name: crate
