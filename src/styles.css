@@ -820,3 +820,48 @@ body:has(.app-player:not(.hidden)) .pj-detail { padding-bottom: 90px; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
   .snow { display: none !important; }
 }
+
+
+/* ============================================================ Crate Ember
+ * The Crate mark as a UI language: near-black, square frames, an orange→red gradient
+ * and a soft glow. Built on the Crate theme's layout (crate-* rules), squarer and darker. */
+[data-theme="crate-ember"] {
+  --bg: #0a0a0b;
+  --bg-2: #0f0f11;
+  --panel: #151517;
+  --panel-2: #1e1e21;
+  --line: #2a2a2e;
+  --text: #ececee;
+  --text-dim: #8c8c94;
+  --accent: #ff5f3c;
+  --accent-2: #ff9a3d;
+  --accent-ink: #160806;
+  --sel: rgba(255, 95, 60, 0.16);
+  --hover: rgba(255, 255, 255, 0.04);
+  --fav: #ff9a3d;
+  --glass: rgba(10, 10, 11, 0.82);
+  --shadow: none;
+  --grad: linear-gradient(135deg, #ff8a3d 0%, #ff5a3c 55%, #ff2e5a 100%);
+  --glow: 0 0 0 1px rgba(255, 90, 60, .35), 0 0 22px rgba(255, 70, 60, .28);
+  --radius: 5px;
+  color-scheme: dark;
+}
+[data-theme="crate-ember"] body { background: radial-gradient(1100px 480px at 50% -220px, rgba(255, 80, 50, .08), transparent 70%), var(--bg); }
+[data-theme="crate-ember"] .topbar { border-bottom: none; }
+[data-theme="crate-ember"] .topbar::after { display: block; content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--grad); box-shadow: 0 0 14px rgba(255, 70, 60, .55); }
+[data-theme="crate-ember"] .brand-mark { background: none; width: 26px; height: 26px; border-radius: 0; }
+[data-theme="crate-ember"] .brand-name { letter-spacing: .22em; font-weight: 800; text-transform: uppercase; font-size: 15px; }
+[data-theme="crate-ember"] .btn { border-radius: 5px; background: var(--panel-2); color: var(--text); }
+[data-theme="crate-ember"] .btn:hover:not(:disabled) { background: var(--sel); color: #fff; }
+[data-theme="crate-ember"] .btn-accent, [data-theme="crate-ember"] .stack .pbtn.big, [data-theme="crate-ember"] .ap-pp {
+  background: var(--grad) !important; color: var(--accent-ink) !important; font-weight: 700; box-shadow: var(--glow);
+}
+[data-theme="crate-ember"] input, [data-theme="crate-ember"] select, [data-theme="crate-ember"] textarea { border-radius: 5px; border: 1px solid var(--line); background: var(--bg-2); }
+[data-theme="crate-ember"] input:focus, [data-theme="crate-ember"] select:focus, [data-theme="crate-ember"] textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 16px rgba(255, 80, 60, .25); }
+[data-theme="crate-ember"] .sidebar section:not(.grow), [data-theme="crate-ember"] .pj-item,
+[data-theme="crate-ember"] .stack, [data-theme="crate-ember"] .pj-release, [data-theme="crate-ember"] .app-player { border-radius: 6px; border: 1px solid var(--line); }
+[data-theme="crate-ember"] .pj-item.sel, [data-theme="crate-ember"] .pj-item.active { border-color: var(--accent); box-shadow: var(--glow); background: var(--panel); }
+[data-theme="crate-ember"] .pj-rel-cover, [data-theme="crate-ember"] .pj-rel-pill, [data-theme="crate-ember"] .stack-ms, [data-theme="crate-ember"] .pill { border-radius: 4px; }
+[data-theme="crate-ember"] .stack .pbtn { border-radius: 5px; }
+.brand-mark .crate-mark { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 6px rgba(255, 80, 60, .5)); }
+html.lowpower .crate-mark { filter: none; }

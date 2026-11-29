@@ -19,13 +19,15 @@ const el = (tag, cls, text) => {
 
 // ------------------------------------------------------------------ settings
 const SETTINGS_KEY = "crate.settings.v1";
-const defaults = { theme: "crate" };
+const defaults = { theme: "crate-ember" };
 let settings = { ...defaults };
 try { settings = { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") }; } catch {}
 // Crate 0.6: the iOS-style Crate theme is the new default. Anyone still on the
 // old default (Industrial) moves over once; picking Industrial again sticks.
 if (!settings.themeV2) {
-  if (!settings.theme || settings.theme === "industrial") settings.theme = "crate";
+  if (!settings.theme || settings.theme === "industrial") settings.theme = "crate-ember";
+  // 0.7.17: Crate Ember is the new look; move the old default over once (a picked theme stays)
+  if (!settings.emberIntro) { if (settings.theme === "crate") settings.theme = "crate-ember"; settings.emberIntro = true; }
   settings.themeV2 = true;
 }
 function saveSettings() {
