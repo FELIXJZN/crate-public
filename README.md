@@ -21,7 +21,8 @@ Splice Studio used to keep every version of your projects and let you share them
 ## Run it
 
 - **Server:** [docs/DEPLOY-SERVER.md](docs/DEPLOY-SERVER.md) — Docker Compose, every setting is in [deploy/.env.example](deploy/.env.example).
-- **App:** build it (below). Before building your own installers, set your server's address in `src-tauri/tauri.conf.json` (`plugins.updater.endpoints`), `src-tauri/src/collab.rs` (default server) and `src-tauri/src/presence.rs` (`SITE`); `crate.example.com` is the placeholder.
+- **Official server:** **https://crate.evrytkn.com** — the app connects there by default.
+- **App:** build it (below). Running your own server? Change `crate.evrytkn.com` to your address in `src-tauri/tauri.conf.json` (`plugins.updater.endpoints`), `src-tauri/src/collab.rs` (default server) and `src-tauri/src/presence.rs` (`SITE`) before building your installers.
 
 ## Build it yourself
 

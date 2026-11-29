@@ -111,7 +111,7 @@ if (IS_DESKTOP) {
 }
 
 // ------------------------------------------------------------------ app updates (desktop)
-// The app asks https://crate.example.com/updates/latest.json (served by crate-server,
+// The app asks https://crate.evrytkn.com/updates/latest.json (served by crate-server,
 // which reads the newest GitHub release). Installers are signed; the app checks the signature.
 const updater = {
   pending: null,
@@ -200,7 +200,7 @@ if (IS_DESKTOP) {
     };
     box.append(el("div", "row", ""), go, later);
   };
-  fetch("https://crate.example.com/updates/channel").then((r) => r.json()).then((j) => {
+  fetch("https://crate.evrytkn.com/updates/channel").then((r) => r.json()).then((j) => {
     $("set-channel").options[0].textContent = `Server default (${j.default})`;
   }).catch(() => {});
   TAURI.app?.getVersion?.().then((v) => ($("set-version").textContent = `You have Crate ${v}`)).catch(() => {});

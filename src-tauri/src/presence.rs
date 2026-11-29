@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// No save for this long = you're not working on it anymore.
 const IDLE_SECS: u64 = 45 * 60;
-const SITE: &str = "https://crate.example.com/collab/";
+const SITE: &str = "https://crate.evrytkn.com/collab/";
 /// Re-send the status this often, so it survives Discord restarts.
 const REFRESH_SECS: u64 = 5 * 60;
 

@@ -32,7 +32,7 @@ struct Saved {
     links: BTreeMap<String, String>,
 }
 fn default_server() -> String {
-    "https://crate.example.com".into()
+    "https://crate.evrytkn.com".into()
 }
 impl Default for Saved {
     fn default() -> Self {

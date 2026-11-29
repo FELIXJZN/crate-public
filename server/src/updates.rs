@@ -71,7 +71,7 @@ impl Updates {
         let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let token = env("GITHUB_TOKEN")?;
         let repo = env("GITHUB_REPO").unwrap_or_else(|| "your-github-name/crate".into());
-        let public_url = env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.example.com".into());
+        let public_url = env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.evrytkn.com".into());
         let default_channel = env("CRATE_UPDATE_CHANNEL").and_then(|c| Channel::parse(&c)).unwrap_or(Channel::Stable);
         log(format!("app updates on: releases of {repo}, default channel {}", default_channel.name()));
         Some(Arc::new(Updates {

@@ -72,7 +72,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://crate.example.com/updates/latest.json"
+        "https://crate.evrytkn.com/updates/latest.json"
       ],
       "pubkey": "",
       "windows": {

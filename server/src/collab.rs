@@ -1,5 +1,5 @@
 //! Crate collab: shared projects for collaborators, reachable on the public
-//! address (e.g. crate.example.com/collab) through the Cloudflare Tunnel.
+//! address (e.g. crate.evrytkn.com/collab) through the Cloudflare Tunnel.
 //!
 //! Who may use it: people with an account in the user directory. Sign-in goes through
 //! Cloudflare Access (Google); Crate then checks the optional outside user
@@ -147,7 +147,7 @@ impl CollabConfig {
             dir,
             demo,
             transfer_bps,
-            public_url: env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.example.com".into()),
+            public_url: env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.evrytkn.com".into()),
             cf_team: cf_team.trim_end_matches(".cloudflareaccess.com").to_string(),
             cf_aud,
             owners: list("CRATE_OWNERS"),
@@ -1513,7 +1513,7 @@ fn page(title: &str, body: &str) -> Response {
 async fn login(State(c): State<SharedCollab>, Query(q): Query<LoginQuery>, headers: HeaderMap) -> Response {
     let jwt = headers.get("cf-access-jwt-assertion").and_then(|v| v.to_str().ok()).unwrap_or("");
     let Some(email) = c.cf_email(jwt).await else {
-        return page("Crate", "<p>This page only works through <b>crate.example.com</b> (or crate.example.com) — sign in with Google.</p>");
+        return page("Crate", "<p>This page only works through <b>crate.evrytkn.com</b> (or crate.evrytkn.com) — sign in with Google.</p>");
     };
     let name = match c.allowed(&email).await {
         Ok(n) => n,

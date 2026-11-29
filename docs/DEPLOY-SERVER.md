@@ -63,7 +63,7 @@ The desktop app asks `https://<your host>/updates/latest.json`. crate-server rea
 
 1. Make an updater key pair: `npx tauri signer generate -w crate.key`.
 2. In your GitHub repo: secrets `TAURI_SIGNING_PRIVATE_KEY` (+ `_PASSWORD`) and the variable `TAURI_UPDATER_PUBKEY` with the public key. CI builds signed installers on every version bump.
-3. Point the app at your server before building: `plugins.updater.endpoints` in `src-tauri/tauri.conf.json`, the default server in `src-tauri/src/collab.rs` and `SITE` in `src-tauri/src/presence.rs`.
+3. Point the app at your server before building (it defaults to the official crate.evrytkn.com): `plugins.updater.endpoints` in `src-tauri/tauri.conf.json`, the default server in `src-tauri/src/collab.rs` and `SITE` in `src-tauri/src/presence.rs`.
 4. Private repo? Give crate-server a fine-grained token with *Contents: read-only* on that repo (`GITHUB_TOKEN`).
 
 Test builds: pushes to a `demo` branch with a version like `0.8.0-demo.1` become prereleases; apps (or a server with `CRATE_UPDATE_CHANNEL=demo`) can follow that channel.
