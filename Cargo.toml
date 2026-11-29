@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["core", "server", "src-tauri"]
+
+[workspace.package]
+version = "0.7.14"
+edition = "2021"
+authors = ["Crate contributors"]
+license = "UNLICENSED"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

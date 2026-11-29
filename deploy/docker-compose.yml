@@ -1,0 +1,67 @@
+# Crate server — `docker compose up -d` (or paste into Portainer / Arcane / Dockge…).
+# Fill in the values in .env (see .env.example).
+#
+# crate-server watches your project folders (read-only) and keeps a version of every .flp
+# save; Crate Collab (web + app) shares those versions with collaborators.
+#
+# Project folders, pick one in `volumes:` below:
+#   A) the projects are on another machine → mount its SMB share (default)
+#   B) Docker runs on the machine with the projects → bind-mount the folder
+
+services:
+  crate:
+    image: ghcr.io/${GHCR_OWNER:-your-github-name}/crate-server:${CRATE_IMAGE_TAG:-latest}
+    # or build from source instead of pulling:
+    # build: .
+    container_name: crate
+    restart: unless-stopped
+    ports:
+      - "7878:7878"
+    environment:
+      CRATE_PROJECTS: /projects
+      CRATE_RESCAN_MINUTES: ${CRATE_RESCAN_MINUTES:-5}
+      CRATE_TOKEN: ${CRATE_TOKEN:-}
+      CRATE_PUBLIC_URL: ${CRATE_PUBLIC_URL:-}
+      CRATE_UPDATE_CHANNEL: ${CRATE_UPDATE_CHANNEL:-stable}
+      # --- Collab: off unless CF_TEAM and CF_AUD are set (sign-in through Cloudflare Access) ---
+      CF_TEAM: ${CF_TEAM:-}
+      CF_AUD: ${CF_AUD:-}
+      CRATE_OWNERS: ${CRATE_OWNERS:-}
+      CRATE_COLLAB_ALLOW: ${CRATE_COLLAB_ALLOW:-}
+      CRATE_SITE_NAMES: ${CRATE_SITE_NAMES:-}
+      # optional outside user directory (an API that says who may sign in)
+      UPLINK_API_URL: ${UPLINK_API_URL:-}
+      UPLINK_TOKEN: ${UPLINK_TOKEN:-}
+      # optional Discord app (sign in with Discord + Rich Presence in the desktop app)
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      CRATE_COLLAB_DIR: /collab
+      # Collab stays off if /collab has less free space than this (e.g. a disk that didn't mount); 0 = no check
+      CRATE_COLLAB_MIN_DISK_GB: ${CRATE_COLLAB_MIN_DISK_GB:-0}
+      # speed limit for big uploads/downloads/playback, megabit/s (keep under your upload speed)
+      CRATE_TRANSFER_MBPS: ${CRATE_TRANSFER_MBPS:-16}
+      # storage per person in GB (empty = no limit)
+      CRATE_QUOTA_GB: ${CRATE_QUOTA_GB:-}
+      # Ko-fi tip button (ko-fi.com/<name>); empty = no button
+      CRATE_KOFI: ${CRATE_KOFI:-}
+      # app updates: the GitHub repo with your releases + a read-only token if it's private
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      - crate-data:/data
+      # shared projects + stems (can get big): a big disk, not the system disk
+      - ${COLLAB_PATH:-./collab}:/collab
+      # A) SMB share with your projects, read-only:
+      - projects:/projects:ro
+      # B) same machine as the projects: comment out the line above and use e.g.
+      # - /path/to/your/projects:/projects:ro
+
+volumes:
+  crate-data:
+  projects:
+    driver: local
+    driver_opts:
+      type: cifs
+      # use an IP: the kernel mount can't always resolve host names
+      device: "//${SMB_HOST}/${SMB_SHARE}"
+      o: "addr=${SMB_HOST},username=${SMB_USER},password=${SMB_PASS},vers=3.0,ro,iocharset=utf8,uid=1000,gid=1000,file_mode=0444,dir_mode=0555,noserverino"

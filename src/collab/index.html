@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <!-- iPhone / iPad: "Add to Home Screen" opens Crate full screen like an app -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Crate" />
+  <script>
+    // Before anything paints: iPhone/iPad get the iOS layout (tab bar, big titles).
+    // iPadOS reports itself as a Mac, so check for touch too. ?ui=ios|desktop overrides (kept per browser).
+    (function () {
+      var q = new URLSearchParams(location.search).get("ui");
+      if (q === "ios" || q === "desktop") localStorage.setItem("crate.collab.ui", q);
+      var pick = localStorage.getItem("crate.collab.ui");
+      var ua = navigator.userAgent;
+      var phone = /iPhone|iPod/.test(ua);
+      var pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      var ios = pick ? pick === "ios" : (phone || pad);
+      if (ios) {
+        var c = document.documentElement.classList;
+        c.add("ios", pad && !phone ? "ios-pad" : "ios-phone");
+        if (navigator.standalone) c.add("ios-standalone");
+      }
+    })();
+  </script>
+  <title>Crate Collab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' fill='none' stroke='%23ff7a1a' stroke-width='2'/%3E%3Crect x='6' y='6' width='4' height='4' fill='%23ff7a1a'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
+  <meta name="theme-color" content="#18191c" />
+  <link rel="stylesheet" href="collab.css?v=0.7.14" />
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/"><span class="mark">▣</span> CRATE <span class="sub">COLLAB</span></a>
+    <span id="demobadge" class="demobadge hidden" title="Test server: new features first, Discord posts are off">DEMO</span>
+    <span class="spacer"></span>
+    <a id="adminlink" class="toplink hidden" href="#/admin">Admin</a>
+    <a id="librarylink" class="toplink hidden" href="#/library">Library</a>
+    <a id="peoplelink" class="toplink hidden" href="#/people">People</a>
+    <a id="settingslink" class="toplink hidden" href="#/settings">Settings</a>
+    <a class="toplink" href="#/about">How it works</a>
+    <a id="kofilink" class="toplink kofi hidden" target="_blank" rel="noopener" title="Crate is free: support whoever runs this server on Ko-fi">☕ Tip</a>
+    <span id="who" class="who"></span>
+    <button id="signout" class="btn ghost hidden">Sign out</button>
+  </header>
+
+  <main id="app">
+    <div class="center dim">Loading…</div>
+  </main>
+
+  <footer class="foot">
+    <a id="kofifoot" class="kofi-btn hidden" target="_blank" rel="noopener">☕ Support Crate on Ko-fi</a>
+  </footer>
+
+  <nav id="tabbar" class="tabbar" aria-label="Sections"></nav>
+  <div id="toast" class="toast hidden"></div>
+  <div class="snow" aria-hidden="true"></div>
+  <script src="stemstack.js?v=0.7.14"></script>
+  <script src="collab.js?v=0.7.14"></script>
+</body>
+</html>

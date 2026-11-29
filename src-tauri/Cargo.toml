@@ -1,0 +1,39 @@
+[package]
+name = "crate-app"
+description = "Crate — project versions and collabs (desktop app)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "crate_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+crate-core = { path = "../core" }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio-util = { version = "0.7", features = ["io"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# zip needs a deflate backend; flate2's default is the pure-Rust one (no C toolchain on Windows CI)
+flate2 = "1"
+getrandom = "0.3"
+walkdir = "2"
+tokio = { version = "1", features = ["fs"] }
+notify-debouncer-mini = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+discord-rich-presence = "1.1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Threading"] }
