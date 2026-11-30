@@ -66,6 +66,11 @@ pub struct CollabConfig {
     /// held to this many bytes per second, so one big file doesn't choke the home line and
     /// the site stays usable. CRATE_TRANSFER_MBPS (megabit/s), default 16; 0 = no limit.
     pub transfer_bps: u64,
+    /// Copies of recently played files on the server's own disk, so playback doesn't wait on the
+    /// network storage (e.g. a Hetzner Storage Box). CRATE_CACHE_DIR (default: temp folder),
+    /// CRATE_CACHE_GB (default 10; 0 = off).
+    pub cache_dir: Option<PathBuf>,
+    pub cache_bytes: u64,
     pub public_url: String,
     pub cf_team: String,
     pub cf_aud: String,
@@ -143,10 +148,18 @@ impl CollabConfig {
         }
         let transfer_bps = env("CRATE_TRANSFER_MBPS").and_then(|v| v.parse::<f64>().ok()).unwrap_or(16.0).max(0.0);
         let transfer_bps = (transfer_bps * 1_000_000.0 / 8.0) as u64;
+        let cache_gb = env("CRATE_CACHE_GB").and_then(|v| v.parse::<f64>().ok()).unwrap_or(10.0).max(0.0);
+        let cache_dir = if cache_gb > 0.0 {
+            Some(env("CRATE_CACHE_DIR").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("crate-cache")))
+        } else {
+            None
+        };
         Some(CollabConfig {
             dir,
             demo,
             transfer_bps,
+            cache_dir,
+            cache_bytes: (cache_gb * 1e9) as u64,
             public_url: env("CRATE_PUBLIC_URL").unwrap_or_else(|| "https://crate.evrytkn.com".into()),
             cf_team: cf_team.trim_end_matches(".cloudflareaccess.com").to_string(),
             cf_aud,
@@ -182,6 +195,12 @@ struct Data {
     /// email → that person's own contact book (people they want to invite or reach)
     #[serde(default)]
     contacts: BTreeMap<String, Vec<Contact>>,
+    /// project id → salted password hash for its public link
+    #[serde(default)]
+    share_pw: BTreeMap<String, String>,
+    /// project id → plays/downloads through its public link (newest last, capped)
+    #[serde(default)]
+    listens: BTreeMap<String, Vec<Listen>>,
 }
 
 /// Someone in your contact book: maybe not on Crate yet.
@@ -281,6 +300,9 @@ struct Project {
     /// Release info (the "Release" tab): title, artists, date, label, codes, stores, video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<Release>,
+    /// How the public link behaves: password, downloads, expiry, newest only.
+    #[serde(default, skip_serializing_if = "ShareOpts::is_default")]
+    share_opts: ShareOpts,
 }
 
 /// Everything about putting the track out. All free text; nothing is required.
@@ -403,6 +425,9 @@ struct Audio {
     /// waveform: up to 400 bars, 0–255, made by the browser that uploaded it
     #[serde(default)]
     peaks: Vec<u8>,
+    /// integrated loudness (EBU R128, LUFS), measured by the server: for loudness-matched A/B
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lufs: Option<f32>,
 }
 
 /// Audio files the player and the upload accept, by extension → MIME type.
@@ -469,6 +494,15 @@ pub struct Collab {
     /// One shared lane for big transfers: when the lane is next free. All downloads and
     /// playback together stay under transfer_bps, so the site itself keeps answering.
     lane: Arc<std::sync::Mutex<std::time::Instant>>,
+    /// Playback has its own lane, so pressing play never queues behind a download or stems.
+    play_lane: Arc<std::sync::Mutex<std::time::Instant>>,
+    /// files being copied into the local cache right now
+    warming: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// loudness measurements: one at a time (decoding is CPU-heavy), each file once
+    measuring: std::sync::Mutex<std::collections::HashSet<String>>,
+    measure_lane: Arc<tokio::sync::Semaphore>,
+    /// public link → (wrong-password tries, since when)
+    unlock_tries: std::sync::Mutex<HashMap<String, (u32, u64)>>,
     /// The server's own project history (the share), so owners can send versions from it.
     store: Option<crate::Store>,
 }
@@ -519,16 +553,30 @@ impl Collab {
             cfg.cf_team,
             if cfg.uplink_url.is_some() { "on" } else { "off (only CRATE_OWNERS / CRATE_COLLAB_ALLOW)" }
         ));
-        Arc::new(Collab {
+        let c = Arc::new(Collab {
             cfg,
             data: RwLock::new(data),
             pending: Mutex::new(HashMap::new()),
             shared: Mutex::new(HashMap::new()),
             keys: Mutex::new((0, HashMap::new())),
             lane: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            play_lane: Arc::new(std::sync::Mutex::new(std::time::Instant::now())),
+            warming: Default::default(),
+            measuring: Default::default(),
+            measure_lane: Arc::new(tokio::sync::Semaphore::new(1)),
+            unlock_tries: Default::default(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(8)).build().unwrap(),
             store,
-        })
+        });
+        // measure older bounces' loudness after start-up (when there's a runtime to do it on)
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            let c2 = c.clone();
+            h.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                c2.measure_missing().await;
+            });
+        }
+        c
     }
 
     async fn save(&self, d: &Data) -> Result<(), String> {
@@ -541,6 +589,48 @@ impl Collab {
 
     fn blob(&self, hash: &str) -> PathBuf {
         self.cfg.dir.join("blobs").join(hash)
+    }
+
+    // -------------------------------------------------------------- local play cache
+
+    /// The local copy of a file, if there is one (and marks it as just used).
+    fn cached(&self, hash: &str) -> Option<PathBuf> {
+        let p = self.cfg.cache_dir.as_ref()?.join(hash);
+        let f = std::fs::File::options().write(true).open(&p).ok()?;
+        let _ = f.set_modified(std::time::SystemTime::now()); // least recently used goes first
+        Some(p)
+    }
+
+    /// Copy a file from the storage to the local disk in the background (once at a time per file),
+    /// then drop the least recently used copies until the cache fits.
+    fn warm(self: &Arc<Self>, hash: &str) {
+        let Some(dir) = self.cfg.cache_dir.clone() else { return };
+        if dir.join(hash).exists() || !self.warming.lock().unwrap().insert(hash.to_string()) {
+            return;
+        }
+        let (c, hash) = (self.clone(), hash.to_string());
+        tokio::spawn(async move {
+            let src = c.blob(&hash);
+            let size = tokio::fs::metadata(&src).await.map(|m| m.len()).unwrap_or(0);
+            let room = |dir: &std::path::Path| fs4::available_space(dir).map(|free| free > size + 2_000_000_000).unwrap_or(false);
+            if size > 0 && size <= c.cfg.cache_bytes && tokio::fs::create_dir_all(&dir).await.is_ok() && room(&dir) {
+                let tmp = dir.join(format!(".{hash}.part"));
+                let t0 = std::time::Instant::now();
+                match tokio::fs::copy(&src, &tmp).await {
+                    Ok(_) => {
+                        let _ = tokio::fs::rename(&tmp, dir.join(&hash)).await;
+                        log(format!("cached {} MB locally in {:.1}s", size / 1_000_000, t0.elapsed().as_secs_f32()));
+                    }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        log(format!("couldn't cache a file locally: {e}"));
+                    }
+                }
+                let max = c.cfg.cache_bytes;
+                let _ = tokio::task::spawn_blocking(move || trim_cache(&dir, max)).await;
+            }
+            c.warming.lock().unwrap().remove(&hash);
+        });
     }
 
     // -------------------------------------------------------------- tokens
@@ -746,6 +836,14 @@ fn referenced(d: &Data) -> BTreeMap<String, u64> {
         }
         for s in p.requests.iter().flat_map(|r| r.stems.iter()) {
             all.insert(s.hash.clone(), s.size);
+        }
+        // stems kept with a version, and the cover art (these were missing: "Clean up" would
+        // have deleted them)
+        for s in p.versions.iter().flat_map(|v| v.stems.iter()) {
+            all.insert(s.hash.clone(), s.size);
+        }
+        if let Some(cv) = p.release.as_ref().and_then(|r| r.cover.as_ref()) {
+            all.entry(cv.clone()).or_insert(0);
         }
     }
     all
@@ -2197,7 +2295,7 @@ async fn create_project(State(c): State<SharedCollab>, headers: HeaderMap, Json(
     }
     members.sort();
     members.dedup();
-    let p = Project { id: rand_hex(8), name, owner: email, members, created: now(), versions: vec![], requests: vec![], share: None, release: None };
+    let p = Project { id: rand_hex(8), name, owner: email, members, created: now(), versions: vec![], requests: vec![], share: None, release: None, share_opts: Default::default() };
     d.projects.insert(p.id.clone(), p.clone());
     if let Err(e) = c.save(&d).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
@@ -2562,6 +2660,8 @@ async fn upload_audio(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
+    c.measure_later(&hash, &name);
     let peaks: Vec<u8> = (0..q.peaks.len() / 2)
         .take(400)
         .filter_map(|i| q.peaks.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
@@ -2570,7 +2670,7 @@ async fn upload_audio(
     let mut d = c.data.write().await;
     let Some(p) = d.projects.get_mut(&id) else { return err(StatusCode::NOT_FOUND, "Project not found") };
     let Some(v) = p.versions.iter_mut().find(|v| v.n == n) else { return err(StatusCode::NOT_FOUND, "Version not found") };
-    let audio = Audio { name, by: email.clone(), at: now(), size, hash, duration, peaks };
+    let audio = Audio { name, by: email.clone(), at: now(), size, hash, duration, peaks, lufs: None };
     v.audio = Some(audio.clone());
     let title = format!("{} added a bounce to v{n} 🎧", d.people.get(&email).map(|x| x.shown()).unwrap_or_else(|| email.clone()));
     if let Err(e) = c.save(&d).await {
@@ -2693,8 +2793,17 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.contains(&hash)).unwrap_or(false) {
         return Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag).body(Body::empty()).unwrap();
     }
-    let Ok(mut f) = tokio::fs::File::open(c.blob(&hash)).await else { return err(StatusCode::NOT_FOUND, "File is missing on the server") };
+    // local copy if we have one; otherwise read from the storage and make a local copy for next time
+    let (path, source) = match c.cached(&hash) {
+        Some(p) => (p, "cache"),
+        None => {
+            c.warm(&hash);
+            (c.blob(&hash), "storage")
+        }
+    };
+    let Ok(mut f) = tokio::fs::File::open(&path).await else { return err(StatusCode::NOT_FOUND, "File is missing on the server") };
     let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let download = B64.decode(&q.n).map(|n| !n.is_empty()).unwrap_or(false);
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| parse_range(v, len));
     let (start, end, status) = match range {
         Some((a, b)) => (a, b, StatusCode::PARTIAL_CONTENT),
@@ -2711,9 +2820,13 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
     if f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "Can't read the file");
     }
-    let body = Body::from_stream(paced(tokio_util::io::ReaderStream::with_capacity(f.take(end - start + 1), 64 * 1024), c.cfg.transfer_bps, c.lane.clone()));
+    // playback: its own lane, and the first 2 MB go out at full speed so it starts at once;
+    // downloads share the download lane. Big reads (1 MB) so network storage isn't asked 64 KB at a time.
+    let (lane, free) = if download { (c.lane.clone(), 0) } else { (c.play_lane.clone(), 2 * 1024 * 1024) };
+    let body = Body::from_stream(paced_after(tokio_util::io::ReaderStream::with_capacity(f.take(end - start + 1), 1024 * 1024), c.cfg.transfer_bps, lane, free));
     let mut r = Response::builder()
         .status(status)
+        .header("x-crate-source", source)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, end - start + 1)
@@ -2852,10 +2965,22 @@ fn paced<S>(s: S, bps: u64, lane: Arc<std::sync::Mutex<std::time::Instant>>) -> 
 where
     S: futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>,
 {
+    paced_after(s, bps, lane, 0)
+}
+
+/// Like `paced`, but the first `free` bytes go out unthrottled (a quick start for playback).
+fn paced_after<S>(s: S, bps: u64, lane: Arc<std::sync::Mutex<std::time::Instant>>, free: u64) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>,
+{
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
     s.then(move |chunk| {
         let lane = lane.clone();
+        let sent = sent.clone();
         async move {
-            if bps > 0 {
+            let n = chunk.as_ref().map(|b| b.len() as u64).unwrap_or(0);
+            let before = sent.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            if bps > 0 && before >= free {
                 if let Ok(b) = &chunk {
                     let cost = Duration::from_secs_f64(b.len() as f64 / bps as f64);
                     let start = {
@@ -2873,6 +2998,26 @@ where
             chunk
         }
     })
+}
+
+/// Delete the least recently used cached files until the cache is under `max` bytes.
+fn trim_cache(dir: &std::path::Path, max: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = rd
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| e.metadata().ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path())))
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
+    }
 }
 
 /// "bytes=a-b" / "bytes=a-" / "bytes=-n" → inclusive (start, end), clamped to the file.
@@ -2911,12 +3056,435 @@ async fn set_share(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(id
         return err(StatusCode::FORBIDDEN, "Only the project's owner can make a public link");
     }
     p.share = if b.on { Some(rand_hex(16)) } else { None };
+    p.share_opts = ShareOpts::default();
     let share = p.share.clone();
+    d.share_pw.remove(&id);
     if let Err(e) = c.save(&d).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     log(format!("{email} {} the public link of {id}", if share.is_some() { "made" } else { "removed" }));
     Json(json!({ "ok": true, "share": share })).into_response()
+}
+
+/// Public link settings. The password itself is kept apart (Data.share_pw), never sent out.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+struct ShareOpts {
+    /// a password is needed to open the link
+    #[serde(default)]
+    locked: bool,
+    /// listeners may download the bounces
+    #[serde(default)]
+    downloads: bool,
+    /// the link shows only the newest version
+    #[serde(default)]
+    newest: bool,
+    /// the link stops working after this time (unix seconds)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<u64>,
+}
+
+
+impl ShareOpts {
+    fn is_default(&self) -> bool {
+        *self == ShareOpts::default()
+    }
+}
+
+
+/// Someone played or downloaded a bounce through the public link (no names: a daily-changing
+/// anonymous visitor id, the version, and the country Cloudflare reports).
+#[derive(Serialize, Deserialize, Clone)]
+struct Listen {
+    at: u64,
+    kind: String,
+    n: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    country: String,
+    visitor: String,
+}
+
+
+#[derive(Deserialize)]
+struct ShareSettingsBody {
+    /// None = keep the password as it is, "" = no password, anything else = the new password
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    downloads: bool,
+    #[serde(default)]
+    newest: bool,
+    /// unix seconds, or None/0 = never
+    #[serde(default)]
+    expires: Option<u64>,
+}
+
+
+fn pw_hash(salt: &str, pw: &str) -> String {
+    format!(
+        "{salt}${:x}",
+        Sha256::digest(format!("{salt}:{pw}").as_bytes())
+    )
+}
+
+
+/// The owner sets the public link's password, downloads and expiry.
+async fn set_share_settings(
+    State(c): State<SharedCollab>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    Json(b): Json<ShareSettingsBody>,
+) -> Response {
+    let email = match c.user_from(&headers).await {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    let mut d = c.data.write().await;
+    let Some(p) = d.projects.get_mut(&id).filter(|p| is_member(p, &email)) else {
+        return err(StatusCode::NOT_FOUND, "Project not found");
+    };
+    if p.owner != email {
+        return err(
+            StatusCode::FORBIDDEN,
+            "Only the project's owner can change the public link",
+        );
+    }
+    if p.share.is_none() {
+        return err(StatusCode::BAD_REQUEST, "Make a public link first");
+    }
+    let expires = b.expires.filter(|&e| e > 0);
+    if expires.map(|e| e <= now()).unwrap_or(false) {
+        return err(StatusCode::BAD_REQUEST, "Pick a date in the future");
+    }
+    p.share_opts.downloads = b.downloads;
+    p.share_opts.newest = b.newest;
+    p.share_opts.expires = expires;
+    match b.password.as_deref().map(str::trim) {
+        None => {}
+        Some("") => {
+            p.share_opts.locked = false;
+            d.share_pw.remove(&id);
+        }
+        Some(pw) if pw.chars().count() < 4 || pw.len() > 200 => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "Use a password of at least 4 characters",
+            )
+        }
+        Some(pw) => {
+            p.share_opts.locked = true;
+            let h = pw_hash(&rand_hex(8), pw);
+            d.share_pw.insert(id.clone(), h);
+        }
+    }
+    let opts = d.projects[&id].share_opts.clone();
+    if let Err(e) = c.save(&d).await {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &e);
+    }
+    Json(json!({ "ok": true, "share_opts": opts })).into_response()
+}
+
+
+#[derive(Deserialize)]
+struct UnlockBody {
+    password: String,
+}
+
+
+/// Type the password of a locked public link: get the key to send along (x-share-key).
+async fn public_unlock(
+    State(c): State<SharedCollab>,
+    UrlPath(token): UrlPath<String>,
+    Json(b): Json<UnlockBody>,
+) -> Response {
+    // slow down guessing: at most 10 tries per link per 10 minutes
+    {
+        let mut t = c.unlock_tries.lock().unwrap();
+        let e = t.entry(token.clone()).or_insert((0, now()));
+        if now() - e.1 > 600 {
+            *e = (0, now());
+        }
+        e.0 += 1;
+        if e.0 > 10 {
+            return err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many tries. Wait 10 minutes.",
+            );
+        }
+    }
+    let d = c.data.read().await;
+    let Some(p) = shared(&d, &token) else {
+        return err(StatusCode::NOT_FOUND, "This link doesn't work (anymore)");
+    };
+    let Some(stored) = d.share_pw.get(&p.id) else {
+        return Json(json!({ "ok": true, "key": "" })).into_response();
+    };
+    let salt = stored.split('$').next().unwrap_or("");
+    if pw_hash(salt, b.password.trim()) != *stored {
+        return err(StatusCode::FORBIDDEN, "Wrong password");
+    }
+    Json(json!({ "ok": true, "key": c.share_key(&token, stored) })).into_response()
+}
+
+
+#[derive(Deserialize)]
+struct PublicDlBody {
+    hash: String,
+}
+
+
+/// Download a bounce through the public link, if the owner allows downloads.
+async fn public_download(
+    State(c): State<SharedCollab>,
+    headers: HeaderMap,
+    UrlPath(token): UrlPath<String>,
+    Json(b): Json<PublicDlBody>,
+) -> Response {
+    let (pid, n, url) = {
+        let d = c.data.read().await;
+        let p = match c.public_ok(&d, &token, &headers) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        if !p.share_opts.downloads {
+            return err(StatusCode::FORBIDDEN, "Downloads are off for this link");
+        }
+        let Some((v, a)) = public_versions(p).into_iter().find_map(|v| {
+            v.audio
+                .as_ref()
+                .filter(|a| a.hash == b.hash)
+                .map(|a| (v, a))
+        }) else {
+            return err(StatusCode::NOT_FOUND, "Nothing to download");
+        };
+        let exp = now() + 3600;
+        let (m64, n64) = (
+            B64.encode("application/octet-stream"),
+            B64.encode(clean_name(&a.name, "bounce.wav")),
+        );
+        let payload = format!("play.{}.{exp}.{m64}.{n64}", a.hash);
+        (
+            p.id.clone(),
+            v.n,
+            format!(
+                "/collab/api/play/{}?e={exp}&m={m64}&n={n64}&s={}",
+                a.hash,
+                c.sign(&payload)
+            ),
+        )
+    };
+    c.note_listen(&pid, "download", n, &headers).await;
+    Json(json!({ "ok": true, "url": url })).into_response()
+}
+
+
+/// For members: who listened through the public link (counts, per version, recent, countries).
+async fn share_insights(
+    State(c): State<SharedCollab>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let email = match c.user_from(&headers).await {
+        Ok(e) => e,
+        Err(r) => return r,
+    };
+    let d = c.data.read().await;
+    let Some(p) = d.projects.get(&id).filter(|p| is_member(p, &email)) else {
+        return err(StatusCode::NOT_FOUND, "Project not found");
+    };
+    let list = d.listens.get(&id).cloned().unwrap_or_default();
+    let plays = list.iter().filter(|l| l.kind == "play").count();
+    let downloads = list.iter().filter(|l| l.kind == "download").count();
+    let listeners = list
+        .iter()
+        .map(|l| l.visitor.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let mut by_version: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut countries: BTreeMap<String, usize> = BTreeMap::new();
+    for l in &list {
+        if l.kind == "play" {
+            *by_version.entry(l.n).or_default() += 1;
+        }
+        if !l.country.is_empty() {
+            *countries.entry(l.country.clone()).or_default() += 1;
+        }
+    }
+    let recent: Vec<_> = list
+        .iter()
+        .rev()
+        .take(30)
+        .map(|l| json!({ "at": l.at, "kind": l.kind, "n": l.n, "country": l.country }))
+        .collect();
+    Json(json!({ "ok": true, "plays": plays, "downloads": downloads, "listeners": listeners, "by_version": by_version, "countries": countries, "recent": recent, "share_opts": p.share_opts })).into_response()
+}
+
+
+/// The versions a public link shows: all, or only the newest when the owner chose that.
+fn public_versions(p: &Project) -> Vec<&Version> {
+    if p.share_opts.newest {
+        p.versions.iter().max_by_key(|v| v.n).into_iter().collect()
+    } else {
+        p.versions.iter().collect()
+    }
+}
+
+
+impl Collab {
+    /// The key a browser gets after typing the right password (changes when the password does).
+    fn share_key(&self, token: &str, pw: &str) -> String {
+        self.sign(&format!("sharekey.{token}.{pw}"))
+    }
+
+    /// The shared project, if the link works for this request: not expired, and unlocked.
+    fn public_ok<'a>(
+        &self,
+        d: &'a Data,
+        token: &str,
+        headers: &HeaderMap,
+    ) -> Result<&'a Project, Response> {
+        let Some(p) = shared(d, token) else {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "This link doesn't work (anymore). Ask for a new one.",
+            ));
+        };
+        if p.share_opts.expires.map(|e| e <= now()).unwrap_or(false) {
+            return Err(err(
+                StatusCode::GONE,
+                "This link has expired. Ask for a new one.",
+            ));
+        }
+        if p.share_opts.locked {
+            let want = d
+                .share_pw
+                .get(&p.id)
+                .map(|pw| self.share_key(token, pw))
+                .unwrap_or_default();
+            let got = headers
+                .get("x-share-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if want.is_empty()
+                || want.len() != got.len()
+                || want
+                    .bytes()
+                    .zip(got.bytes())
+                    .fold(0, |a, (x, y)| a | (x ^ y))
+                    != 0
+            {
+                return Err((StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "locked": true, "name": p.name, "error": "This link needs a password" }))).into_response());
+            }
+        }
+        Ok(p)
+    }
+
+    /// Note a play or download through the public link (the same visitor playing the same
+    /// version again within half an hour counts once).
+    async fn note_listen(&self, pid: &str, kind: &str, n: u32, headers: &HeaderMap) {
+        let ip = headers
+            .get("cf-connecting-ip")
+            .or_else(|| headers.get("x-forwarded-for"))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let ua = headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let day = now() / 86400;
+        let visitor = format!(
+            "{:x}",
+            Sha256::digest(format!("{}|{ip}|{ua}|{day}", self.sign("visitor")).as_bytes())
+        )[..10]
+            .to_string();
+        let country = headers
+            .get("cf-ipcountry")
+            .and_then(|v| v.to_str().ok())
+            .filter(|c| c.len() == 2 && *c != "XX" && *c != "T1")
+            .unwrap_or("")
+            .to_uppercase();
+        let mut d = self.data.write().await;
+        let list = d.listens.entry(pid.to_string()).or_default();
+        let t = now();
+        if list
+            .iter()
+            .rev()
+            .take(200)
+            .any(|l| l.visitor == visitor && l.n == n && l.kind == kind && t - l.at < 1800)
+        {
+            return;
+        }
+        list.push(Listen {
+            at: t,
+            kind: kind.into(),
+            n,
+            country,
+            visitor,
+        });
+        if list.len() > 2000 {
+            let cut = list.len() - 2000;
+            list.drain(..cut);
+        }
+        let _ = self.save(&d).await;
+    }
+}
+
+
+impl Collab {
+    /// Measure a bounce's loudness in the background and store it on every version that uses it.
+    fn measure_later(self: &Arc<Self>, hash: &str, name: &str) {
+        if !self.measuring.lock().unwrap().insert(hash.to_string()) {
+            return;
+        }
+        let (c, hash, name) = (self.clone(), hash.to_string(), name.to_string());
+        tokio::spawn(async move {
+            let _turn = c.measure_lane.clone().acquire_owned().await;
+            let path = c.cached(&hash).unwrap_or_else(|| c.blob(&hash));
+            let t0 = std::time::Instant::now();
+            let lufs = tokio::task::spawn_blocking(move || crate::loudness::measure(&path, &name))
+                .await
+                .ok()
+                .flatten();
+            if let Some(l) = lufs {
+                let mut d = c.data.write().await;
+                for a in d
+                    .projects
+                    .values_mut()
+                    .flat_map(|p| p.versions.iter_mut())
+                    .filter_map(|v| v.audio.as_mut())
+                    .filter(|a| a.hash == hash)
+                {
+                    a.lufs = Some((l * 10.0).round() / 10.0);
+                }
+                let _ = c.save(&d).await;
+                log(format!(
+                    "loudness {l:.1} LUFS measured in {:.1}s",
+                    t0.elapsed().as_secs_f32()
+                ));
+            }
+            c.measuring.lock().unwrap().remove(&hash);
+        });
+    }
+
+    /// Bounces uploaded before loudness was measured: measure them once, one by one.
+    pub async fn measure_missing(self: &Arc<Self>) {
+        let todo: Vec<(String, String)> = {
+            let d = self.data.read().await;
+            let mut seen = std::collections::HashSet::new();
+            d.projects
+                .values()
+                .flat_map(|p| p.versions.iter())
+                .filter_map(|v| v.audio.as_ref())
+                .filter(|a| a.lufs.is_none() && seen.insert(a.hash.clone()))
+                .map(|a| (a.hash.clone(), a.name.clone()))
+                .collect()
+        };
+        for (h, n) in todo {
+            self.measure_later(&h, &n);
+        }
+    }
 }
 
 fn shared<'a>(d: &'a Data, token: &str) -> Option<&'a Project> {
@@ -2928,13 +3496,15 @@ fn shared<'a>(d: &'a Data, token: &str) -> Option<&'a Project> {
 
 /// What a teacher or fan sees: names (never emails), versions, notes, plugins and samples,
 /// and the bounces to play. No downloads of the project files.
-async fn public_project(State(c): State<SharedCollab>, UrlPath(token): UrlPath<String>) -> Response {
+async fn public_project(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(token): UrlPath<String>) -> Response {
     let d = c.data.read().await;
-    let Some(p) = shared(&d, &token) else { return err(StatusCode::NOT_FOUND, "This link doesn't work (anymore). Ask for a new one.") };
+    let p = match c.public_ok(&d, &token, &headers) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let shown = |e: &str| d.people.get(e).map(|x| x.shown()).unwrap_or_else(|| e.split('@').next().unwrap_or("someone").to_string());
-    let versions: Vec<_> = p
-        .versions
-        .iter()
+    let versions: Vec<_> = public_versions(p)
+        .into_iter()
         .map(|v| {
             json!({
                 "n": v.n, "by": shown(&v.by), "at": v.at, "note": v.note,
@@ -2943,13 +3513,13 @@ async fn public_project(State(c): State<SharedCollab>, UrlPath(token): UrlPath<S
                 "fl_version": v.flp.as_ref().and_then(|f| f.fl_version.clone()),
                 "plugins": v.flp.as_ref().map(|f| f.plugins.clone()).unwrap_or_default(),
                 "samples": v.flp.as_ref().map(|f| f.samples.iter().map(|s| s.rsplit(['/', '\\']).next().unwrap_or(s).to_string()).collect::<Vec<_>>()).unwrap_or_default(),
-                "audio": v.audio.as_ref().map(|a| json!({ "hash": a.hash, "name": a.name, "duration": a.duration, "peaks": a.peaks })),
+                "audio": v.audio.as_ref().map(|a| json!({ "hash": a.hash, "name": a.name, "duration": a.duration, "peaks": a.peaks, "lufs": a.lufs })),
                 "stems": v.stems.iter().map(|a| json!({ "hash": a.hash, "name": a.name, "duration": a.duration, "peaks": a.peaks })).collect::<Vec<_>>(),
             })
         })
         .collect();
     let people: Vec<String> = std::iter::once(&p.owner).chain(p.members.iter()).map(|e| shown(e)).collect();
-    Json(json!({ "ok": true, "name": p.name, "owner": shown(&p.owner), "people": people, "versions": versions, "release": p.release, "demo": c.cfg.demo, "kofi": kofi() })).into_response()
+    Json(json!({ "ok": true, "name": p.name, "owner": shown(&p.owner), "people": people, "versions": versions, "release": p.release, "demo": c.cfg.demo, "kofi": kofi(), "downloads": p.share_opts.downloads, "expires": p.share_opts.expires })).into_response()
 }
 
 /// Any member adds a stem to a version (same name again = replaced).
@@ -2986,6 +3556,7 @@ async fn upload_version_stem(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
     let peaks: Vec<u8> = (0..q.peaks.len() / 2)
         .take(400)
         .filter_map(|i| q.peaks.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
@@ -2994,7 +3565,7 @@ async fn upload_version_stem(
     let mut d = c.data.write().await;
     let Some(p) = d.projects.get_mut(&id) else { return err(StatusCode::NOT_FOUND, "Project not found") };
     let Some(v) = p.versions.iter_mut().find(|v| v.n == n) else { return err(StatusCode::NOT_FOUND, "Version not found") };
-    let stem = Audio { name: name.clone(), by: email.clone(), at: now(), size, hash, duration, peaks };
+    let stem = Audio { name: name.clone(), by: email.clone(), at: now(), size, hash, duration, peaks, lufs: None };
     v.stems.retain(|s| s.name != name);
     v.stems.push(stem.clone());
     v.stems.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -3141,17 +3712,52 @@ async fn set_release(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(
 }
 
 /// Play link for a bounce of a shared project (no sign-in).
-async fn public_play(State(c): State<SharedCollab>, UrlPath(token): UrlPath<String>, Json(b): Json<PlayBody>) -> Response {
-    let d = c.data.read().await;
-    let Some(p) = shared(&d, &token) else { return err(StatusCode::NOT_FOUND, "This link doesn't work (anymore)") };
-    let Some(a) = p.versions.iter().filter_map(|v| v.audio.as_ref()).chain(p.versions.iter().flat_map(|v| v.stems.iter())).find(|a| a.hash == b.hash) else {
-        return err(StatusCode::NOT_FOUND, "Nothing to play");
+async fn public_play(
+    State(c): State<SharedCollab>,
+    headers: HeaderMap,
+    UrlPath(token): UrlPath<String>,
+    Json(b): Json<PlayBody>,
+) -> Response {
+    let (pid, bounce_of, url, exp) = {
+        let d = c.data.read().await;
+        let p = match c.public_ok(&d, &token, &headers) {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        let shown = public_versions(p);
+        let Some(a) = shown
+            .iter()
+            .filter_map(|v| v.audio.as_ref())
+            .chain(shown.iter().flat_map(|v| v.stems.iter()))
+            .find(|a| a.hash == b.hash)
+        else {
+            return err(StatusCode::NOT_FOUND, "Nothing to play");
+        };
+        let Some(mime) = audio_mime(&a.name) else {
+            return err(StatusCode::BAD_REQUEST, "Not playable");
+        };
+        let mut exp = now() + 6 * 3600;
+        if let Some(e) = p.share_opts.expires {
+            exp = exp.min(e.max(now() + 60));
+        }
+        let (m64, n64) = (B64.encode(mime), String::new());
+        let payload = format!("play.{}.{exp}.{m64}.{n64}", a.hash);
+        let url = format!(
+            "/collab/api/play/{}?e={exp}&m={m64}&n={n64}&s={}",
+            a.hash,
+            c.sign(&payload)
+        );
+        let bounce_of = p
+            .versions
+            .iter()
+            .find(|v| v.audio.as_ref().map(|x| x.hash == b.hash).unwrap_or(false))
+            .map(|v| v.n);
+        (p.id.clone(), bounce_of, url, exp)
     };
-    let Some(mime) = audio_mime(&a.name) else { return err(StatusCode::BAD_REQUEST, "Not playable") };
-    let exp = now() + 6 * 3600;
-    let (m64, n64) = (B64.encode(mime), String::new());
-    let payload = format!("play.{}.{exp}.{m64}.{n64}", a.hash);
-    let url = format!("/collab/api/play/{}?e={exp}&m={m64}&n={n64}&s={}", a.hash, c.sign(&payload));
+    // count plays of version bounces (not each stem)
+    if let Some(n) = bounce_of {
+        c.note_listen(&pid, "play", n, &headers).await;
+    }
     Json(json!({ "ok": true, "url": url, "expires": exp })).into_response()
 }
 
@@ -3287,6 +3893,7 @@ async fn upload_stem(
         Ok(x) => x,
         Err(r) => return r,
     };
+    c.warm(&hash); // people will play it soon: keep a local copy right away
     let mut d = c.data.write().await;
     let Some(r) = d.projects.get_mut(&id).and_then(|p| p.requests.iter_mut().find(|r| r.id == rid)) else {
         return err(StatusCode::NOT_FOUND, "Request not found");
@@ -3569,6 +4176,10 @@ pub fn router(c: SharedCollab, web_dir: PathBuf) -> Router {
         )
         .route("/public/{token}", get(public_project))
         .route("/public/{token}/play", post(public_play))
+        .route("/public/{token}/unlock", post(public_unlock))
+        .route("/public/{token}/download", post(public_download))
+        .route("/projects/{id}/public/settings", put(set_share_settings))
+        .route("/projects/{id}/insights", get(share_insights))
         .route("/uploads/{id}", axum::routing::put(upload_chunk).layer(DefaultBodyLimit::max(CHUNK_MAX)));
     Router::new()
         .route("/login", get(login))
@@ -3593,6 +4204,11 @@ pub fn router(c: SharedCollab, web_dir: PathBuf) -> Router {
 }
 
 #[cfg(test)]
+fn tests_cfg(dir: &std::path::Path) -> CollabConfig {
+    tests::cfg(dir)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3600,7 +4216,7 @@ mod tests {
     /// or one test's CRATE_COLLAB_DIR ends up in another test's config.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    fn cfg(dir: &std::path::Path) -> CollabConfig {
+    pub(super) fn cfg(dir: &std::path::Path) -> CollabConfig {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("CF_TEAM", "example-team");
         std::env::set_var("CF_AUD", "aud");
@@ -3648,7 +4264,7 @@ mod tests {
             let stem = Stem { name: "kick.wav".into(), by: "b@x.com".into(), at: 0, size: 300, hash: "s1".into() };
             let req = StemRequest { id: "r".into(), by: "a@x.com".into(), at: 0, version: 1, channels: vec![], note: String::new(), done: false, stems: vec![stem] };
             for (id, owner) in [("p1", "a@x.com"), ("p2", "a@x.com"), ("p3", "boss@x.com")] {
-                d.projects.insert(id.into(), Project { id: id.into(), name: id.into(), owner: owner.into(), members: vec!["b@x.com".into()], created: 0, versions: vec![v(1, "h1", 400)], requests: vec![], share: None, release: None });
+                d.projects.insert(id.into(), Project { id: id.into(), name: id.into(), owner: owner.into(), members: vec!["b@x.com".into()], created: 0, versions: vec![v(1, "h1", 400)], requests: vec![], share: None, release: None, share_opts: Default::default() });
             }
             d.projects.get_mut("p1").unwrap().requests.push(req);
             let u = usage(&d);
@@ -3834,5 +4450,336 @@ mod tag_tests {
         assert_eq!(t.get_string(&ItemKey::Isrc), Some("BEXXX2600001"));
         assert_eq!(t.pictures().len(), 1);
         let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn plays_come_from_a_local_copy_and_the_oldest_copies_go_first() {
+        let root = std::env::temp_dir().join(format!("crate-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = super::tests_cfg(&root.join("data"));
+        cfg.cache_dir = Some(root.join("cache"));
+        cfg.cache_bytes = 1_000_000_000;
+        let c = Collab::new(cfg, None);
+        std::fs::create_dir_all(root.join("data/blobs")).unwrap();
+        let hash = "a".repeat(64);
+        std::fs::write(c.blob(&hash), vec![7u8; 300_000]).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            assert!(c.cached(&hash).is_none());
+            c.warm(&hash);
+            for _ in 0..100 {
+                if c.cached(&hash).is_some() && c.warming.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let p = c.cached(&hash).expect("a local copy");
+            assert_eq!(std::fs::read(p).unwrap().len(), 300_000);
+        });
+        // LRU: three files of 100 bytes, room for two → the least recently used one goes
+        let d = root.join("lru");
+        std::fs::create_dir_all(&d).unwrap();
+        for (i, n) in ["old", "mid", "new"].iter().enumerate() {
+            std::fs::write(d.join(n), [0u8; 100]).unwrap();
+            let t = std::time::SystemTime::now() - Duration::from_secs(100 - i as u64 * 10);
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(t).unwrap();
+        }
+        trim_cache(&d, 200);
+        assert!(!d.join("old").exists() && d.join("mid").exists() && d.join("new").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn playback_starts_at_full_speed() {
+        use futures_util::StreamExt;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            // 2 MB at 1 MB/s would take 2 s paced; with 2 MB free it's instant
+            let chunks: Vec<std::io::Result<axum::body::Bytes>> = (0..2).map(|_| Ok(axum::body::Bytes::from(vec![0u8; 1024 * 1024]))).collect();
+            let lane = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+            let t0 = std::time::Instant::now();
+            let n = paced_after(futures_util::stream::iter(chunks), 1_000_000, lane, 2 * 1024 * 1024).count().await;
+            assert_eq!(n, 2);
+            assert!(t0.elapsed() < Duration::from_millis(300), "{:?}", t0.elapsed());
+        });
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    async fn call(
+        r: &Router,
+        method: &str,
+        path: &str,
+        hdrs: &[(&str, &str)],
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("/api{path}"))
+            .header("content-type", "application/json");
+        for (k, v) in hdrs {
+            req = req.header(*k, *v);
+        }
+        let res = r
+            .clone()
+            .oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let st = res.status();
+        let b = axum::body::to_bytes(res.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (st, serde_json::from_slice(&b).unwrap_or(json!(null)))
+    }
+
+    #[test]
+    fn password_expiry_downloads_and_listens() {
+        let dir = std::env::temp_dir().join(format!("crate-share-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let c = Collab::new(super::tests_cfg(&dir), None);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let audio = Audio {
+                name: "m.wav".into(),
+                by: "a@x.com".into(),
+                at: 1,
+                size: 1,
+                hash: "c".repeat(64),
+                duration: 1.0,
+                peaks: vec![],
+                lufs: Some(-9.0),
+            };
+            {
+                let mut d = c.data.write().await;
+                let v = Version {
+                    n: 1,
+                    by: "a@x.com".into(),
+                    at: 1,
+                    file: "a.flp".into(),
+                    size: 1,
+                    hash: "h".into(),
+                    note: String::new(),
+                    flp: None,
+                    package: None,
+                    audio: Some(audio),
+                    stems: vec![],
+                };
+                d.projects.insert(
+                    "p1".into(),
+                    Project {
+                        id: "p1".into(),
+                        name: "Doom".into(),
+                        owner: "a@x.com".into(),
+                        members: vec!["b@x.com".into()],
+                        created: 0,
+                        versions: vec![v],
+                        requests: vec![],
+                        share: None,
+                        release: None,
+                        share_opts: Default::default(),
+                    },
+                );
+            }
+            let r = router(c.clone(), dir.clone());
+            let a = format!("Bearer {}", c.issue("a@x.com"));
+            let b = format!("Bearer {}", c.issue("b@x.com"));
+            let (_, j) = call(
+                &r,
+                "POST",
+                "/projects/p1/public",
+                &[("authorization", &a)],
+                json!({"on": true}),
+            )
+            .await;
+            let tok = j["share"].as_str().unwrap().to_string();
+            let hash = "c".repeat(64);
+            // open link: plays, no downloads
+            let (st, j) = call(&r, "GET", &format!("/public/{tok}"), &[], json!(null)).await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(j["downloads"], false);
+            assert_eq!(j["versions"][0]["audio"]["lufs"], -9.0);
+            let (st, _) = call(
+                &r,
+                "POST",
+                &format!("/public/{tok}/download"),
+                &[],
+                json!({"hash": hash}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            // only the owner changes settings
+            let (st, _) = call(
+                &r,
+                "PUT",
+                "/projects/p1/public/settings",
+                &[("authorization", &b)],
+                json!({"downloads": true}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, j) = call(
+                &r,
+                "PUT",
+                "/projects/p1/public/settings",
+                &[("authorization", &a)],
+                json!({"password": "beat123", "downloads": true}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{j}");
+            assert!(!serde_json::to_string(&c.data.read().await.projects)
+                .unwrap()
+                .contains("beat123"));
+            // locked now: needs the key
+            let (st, j) = call(&r, "GET", &format!("/public/{tok}"), &[], json!(null)).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            assert_eq!(j["locked"], true);
+            let (st, _) = call(
+                &r,
+                "POST",
+                &format!("/public/{tok}/unlock"),
+                &[],
+                json!({"password": "nope"}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            let (st, j) = call(
+                &r,
+                "POST",
+                &format!("/public/{tok}/unlock"),
+                &[],
+                json!({"password": "beat123"}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            let key = j["key"].as_str().unwrap().to_string();
+            let h = [
+                ("x-share-key", key.as_str()),
+                ("cf-ipcountry", "BE"),
+                ("user-agent", "t"),
+            ];
+            let (st, _) = call(&r, "GET", &format!("/public/{tok}"), &h, json!(null)).await;
+            assert_eq!(st, StatusCode::OK);
+            // play twice (counted once), download once
+            for _ in 0..2 {
+                let (st, _) = call(
+                    &r,
+                    "POST",
+                    &format!("/public/{tok}/play"),
+                    &h,
+                    json!({"hash": hash}),
+                )
+                .await;
+                assert_eq!(st, StatusCode::OK);
+            }
+            let (st, j) = call(
+                &r,
+                "POST",
+                &format!("/public/{tok}/download"),
+                &h,
+                json!({"hash": hash}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{j}");
+            assert!(j["url"].as_str().unwrap().contains("/play/"));
+            let (_, j) = call(
+                &r,
+                "GET",
+                "/projects/p1/insights",
+                &[("authorization", &b)],
+                json!(null),
+            )
+            .await;
+            assert_eq!(
+                (
+                    j["plays"].as_u64(),
+                    j["downloads"].as_u64(),
+                    j["listeners"].as_u64()
+                ),
+                (Some(1), Some(1), Some(1))
+            );
+            assert_eq!(j["countries"]["BE"], 2);
+            // a new password makes the old key stop working
+            call(
+                &r,
+                "PUT",
+                "/projects/p1/public/settings",
+                &[("authorization", &a)],
+                json!({"password": "other1", "downloads": true}),
+            )
+            .await;
+            let (st, _) = call(&r, "GET", &format!("/public/{tok}"), &h, json!(null)).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED);
+            // expired link
+            call(
+                &r,
+                "PUT",
+                "/projects/p1/public/settings",
+                &[("authorization", &a)],
+                json!({"password": "", "expires": now() + 100}),
+            )
+            .await;
+            c.data
+                .write()
+                .await
+                .projects
+                .get_mut("p1")
+                .unwrap()
+                .share_opts
+                .expires = Some(now() - 1);
+            let (st, _) = call(&r, "GET", &format!("/public/{tok}"), &[], json!(null)).await;
+            assert_eq!(st, StatusCode::GONE);
+            // too many wrong passwords: slowed down
+            call(
+                &r,
+                "PUT",
+                "/projects/p1/public/settings",
+                &[("authorization", &a)],
+                json!({"password": "x2345", "expires": now() + 100}),
+            )
+            .await;
+            let mut last = StatusCode::OK;
+            for _ in 0..12 {
+                last = call(
+                    &r,
+                    "POST",
+                    &format!("/public/{tok}/unlock"),
+                    &[],
+                    json!({"password": "bad"}),
+                )
+                .await
+                .0;
+            }
+            assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn clean_up_keeps_version_stems_and_covers() {
+        let mut d = Data::default();
+        let stem = Audio { name: "kick.wav".into(), by: "a".into(), at: 1, size: 5, hash: "s1".into(), duration: 0.0, peaks: vec![], lufs: None };
+        let v = Version { n: 1, by: "a".into(), at: 1, file: "a.flp".into(), size: 1, hash: "v1".into(), note: String::new(), flp: None, package: None, audio: None, stems: vec![stem] };
+        let mut rel = Release::default();
+        rel.cover = Some("cv".into());
+        d.projects.insert("p".into(), Project { id: "p".into(), name: "x".into(), owner: "a".into(), members: vec![], created: 0, versions: vec![v], requests: vec![], share: None, release: Some(rel), share_opts: Default::default() });
+        let r = referenced(&d);
+        assert!(r.contains_key("s1") && r.contains_key("cv") && r.contains_key("v1"));
     }
 }

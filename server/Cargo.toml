@@ -7,6 +7,9 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+ebur128 = "0.1"
+fs4 = { version = "0.13", features = ["sync"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "aiff", "pcm"] }
 libc = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # zip needs a deflate backend; flate2's default is the pure-Rust one (no C toolchain on Windows CI)

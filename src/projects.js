@@ -702,7 +702,7 @@ async function collabSignIn(btn) {
     toast("Sign-in timed out. Try again.");
   } catch (e) { toast(String(e), 6000); }
   btn.disabled = false;
-  btn.textContent = "Sign in with Google";
+  btn.textContent = "Sign in (Google or Discord)";
 }
 
 function renderCollabSidebar() {
@@ -711,8 +711,8 @@ function renderCollabSidebar() {
   b.innerHTML = "";
   const st = collab.status;
   if (!st?.signed_in) {
-    b.append(el("div", "hint", "Share projects with people the server owner let in. Sign in with Google."));
-    const btn = el("button", "btn btn-accent wide", "Sign in with Google");
+    b.append(el("div", "hint", "Sign in to Crate Collab to share projects, send versions and listen together."));
+    const btn = el("button", "btn btn-accent wide", "Sign in (Google or Discord)");
     btn.onclick = () => collabSignIn(btn);
     b.append(btn);
     return;
@@ -850,7 +850,7 @@ function collabPanel(p) {
     unlink.title = "Stop linking this local project to the shared one (nothing is deleted)";
     unlink.onclick = async () => { await inv("collab_link", { local: p.path, project: null }); await collabRefresh(); renderDetail(); };
     const invite = el("button", "btn", "Invite…");
-    invite.title = "Copy a ready-to-send invite (app download and web link)";
+    invite.title = "Copy a ready-to-send invite (sign-in, app download, web link)";
     invite.onclick = async () => {
       const email = rp.owner === r.me ? prompt("Add someone to this project? Their Google email (or leave empty):", "") : "";
       if (email === null) return;

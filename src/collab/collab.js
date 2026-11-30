@@ -389,12 +389,12 @@ async function route() {
   renderTabbar();
   if (hash === "about") {
     showAbout(!!token());
-    window.scrollTo(0, 0);
+    toTop();
     return;
   }
   if (hash.startsWith("s/")) {
     // public project link: works signed in or not
-    window.scrollTo(0, 0);
+    toTop();
     return showShared(hash.slice(2));
   }
   if (!token()) return signedOut();
@@ -438,6 +438,8 @@ window.addEventListener("hashchange", route);
 // ------------------------------------------------------------------ iPhone / iPad tab bar
 // Only in the iOS layout (html.ios, set in index.html when an iPhone or iPad opens the site).
 const IOS = document.documentElement.classList.contains("ios");
+/** Back to the top (in the Home Screen app the page scrolls inside body, not the window). */
+function toTop() { window.scrollTo(0, 0); document.body.scrollTop = 0; }
 const TAB_ICONS = {
   projects: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   library: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="3"/>',
@@ -465,7 +467,7 @@ function renderTabbar() {
     bar.append(a);
   }
 }
-if (IOS) window.addEventListener("hashchange", () => { renderTabbar(); window.scrollTo(0, 0); });
+if (IOS) window.addEventListener("hashchange", () => { renderTabbar(); toTop(); });
 
 // ------------------------------------------------------------------ home = my profile
 function projectCard(p) {
@@ -905,7 +907,7 @@ async function showPeople() {
     }
     if (c.saved) {
       const ed = el("button", "btn small ghost", "Edit");
-      ed.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = c.note || ""; em.focus(); window.scrollTo(0, 0); };
+      ed.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = c.note || ""; em.focus(); toTop(); };
       const rm = el("button", "btn small ghost", "Remove");
       rm.onclick = async () => {
         if (!confirm(`Remove ${c.name || c.email} from your contacts?`)) return;
@@ -914,7 +916,7 @@ async function showPeople() {
       acts.append(ed, rm);
     } else {
       const sv = el("button", "btn small ghost", "Add note");
-      sv.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = ""; nt.focus(); window.scrollTo(0, 0); };
+      sv.onclick = () => { em.value = c.email; nm.value = c.name || ""; nt.value = ""; nt.focus(); toTop(); };
       acts.append(sv);
     }
     r.append(acts);
@@ -1770,18 +1772,105 @@ function publicCard(p) {
     catch (e) { toast(e.message); }
   };
   row.append(copy, open, off);
-  box.append(inp, row, el("div", "dim small", "Bounces play for anyone with this link. Add a bounce to each version you want them to hear."));
+  const o = p.share_opts || {};
+  const bits = [o.locked ? "🔒 password" : "", o.downloads ? "downloads on" : "", o.newest ? "newest version only" : "", o.expires ? `until ${new Date(o.expires * 1000).toLocaleDateString()}` : ""].filter(Boolean);
+  box.append(inp, row, el("div", "dim small", (bits.length ? bits.join(" · ") + ". " : "") + "Bounces play for anyone with this link. Add a bounce to each version you want them to hear."));
+  if (p.owner === (me && me.email)) box.append(shareSettings(p));
+  box.append(insightsBox(p));
   return box;
 }
 
+/** Owner: password, downloads and expiry for the public link. */
+function shareSettings(p) {
+  const o = p.share_opts || {};
+  const det = el("details", "share-settings");
+  det.append(el("summary", "small", "Link settings: password, downloads, expiry"));
+  const pw = el("input");
+  pw.type = "password";
+  pw.autocomplete = "new-password";
+  pw.placeholder = o.locked ? "New password (empty = keep)" : "Password (optional)";
+  pw.setAttribute("aria-label", "Password for the link");
+  const rmPw = el("label", "check small");
+  const rmCb = el("input");
+  rmCb.type = "checkbox";
+  rmPw.append(rmCb, el("span", "", " Remove the password"));
+  if (!o.locked) rmPw.classList.add("hidden");
+  const dl = el("label", "check small");
+  const dlCb = el("input");
+  dlCb.type = "checkbox";
+  dlCb.checked = !!o.downloads;
+  dl.append(dlCb, el("span", "", " Listeners may download the bounces"));
+  const nw = el("label", "check small");
+  const nwCb = el("input");
+  nwCb.type = "checkbox";
+  nwCb.checked = !!o.newest;
+  nw.append(nwCb, el("span", "", " Show only the newest version"));
+  const exp = el("select");
+  exp.setAttribute("aria-label", "Link stops working");
+  const day = 86400, now = Math.floor(Date.now() / 1000);
+  for (const [v, t] of [["keep", o.expires ? `Keeps working until ${new Date(o.expires * 1000).toLocaleDateString()}` : "Keeps working (no end date)"], ["0", "No end date"], [String(day), "Stops after 1 day"], [String(7 * day), "Stops after 7 days"], [String(30 * day), "Stops after 30 days"]]) {
+    const op = el("option", "", t);
+    op.value = v;
+    exp.append(op);
+  }
+  const save = el("button", "btn small accent", "Save link settings");
+  save.onclick = async () => {
+    const body = { downloads: dlCb.checked, newest: nwCb.checked };
+    if (rmCb.checked) body.password = "";
+    else if (pw.value.trim()) body.password = pw.value;
+    body.expires = exp.value === "keep" ? o.expires || null : exp.value === "0" ? null : now + Number(exp.value);
+    save.disabled = true;
+    try { await api("PUT", `/projects/${p.id}/public/settings`, body); toast("Link settings saved"); showProject(p.id); }
+    catch (e) { toast(e.message, 6000); save.disabled = false; }
+  };
+  det.append(pw, rmPw, dl, nw, exp, save);
+  return det;
+}
+
+const FLAG = (cc) => cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 127397 + c.charCodeAt(0))) : "";
+
+/** Members: who listened through the public link. */
+function insightsBox(p) {
+  const box = el("div", "insights");
+  box.append(el("div", "dim small", "Listens through this link…"));
+  api("GET", `/projects/${p.id}/insights`).then((j) => {
+    box.innerHTML = "";
+    if (!j.plays && !j.downloads) { box.append(el("div", "dim small", "No one has listened through this link yet.")); return; }
+    const stats = el("div", "ins-stats");
+    for (const [n, t] of [[j.plays, "plays"], [j.listeners, j.listeners === 1 ? "listener" : "listeners"], [j.downloads, "downloads"]]) {
+      const b = el("div", "ins-stat");
+      b.append(el("b", "", String(n)), el("span", "dim small", t));
+      stats.append(b);
+    }
+    box.append(stats);
+    const per = Object.entries(j.by_version || {}).sort((a, b) => b[0] - a[0]).map(([n, c]) => `v${n}: ${c}`).join(" · ");
+    if (per) box.append(el("div", "small", `Plays per version: ${per}`));
+    const cs = Object.entries(j.countries || {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, n]) => `${FLAG(c)} ${c} ${n}`).join("  ");
+    if (cs) box.append(el("div", "small", cs));
+    const det = el("details");
+    det.append(el("summary", "small", "Recent"));
+    const ul = el("ul", "plain small");
+    for (const r of j.recent) ul.append(el("li", "", `${when(r.at)} · ${r.kind === "download" ? "⬇ downloaded" : "▶ played"} v${r.n}${r.country ? " · " + FLAG(r.country) + " " + r.country : ""}`));
+    det.append(ul);
+    box.append(det);
+    box.append(el("div", "dim small", "Anonymous: Crate counts listeners per day, it never knows who they are."));
+  }).catch(() => box.remove());
+  return box;
+}
+
+
 /** Public, read-only project page: #/s/<link> — no sign-in needed. */
+const shareKey = (link) => { try { return sessionStorage.getItem("crate.sharekey." + link) || ""; } catch { return ""; } };
+const shareHeaders = (link) => ({ "Content-Type": "application/json", ...(shareKey(link) ? { "x-share-key": shareKey(link) } : {}) });
+
 async function showShared(link) {
   const app = $("app");
   app.innerHTML = "";
   let j;
   try {
-    const res = await fetch(`/collab/api/public/${encodeURIComponent(link)}`);
+    const res = await fetch(`/collab/api/public/${encodeURIComponent(link)}`, { headers: shareHeaders(link) });
     j = await res.json();
+    if (res.status === 401 && j.locked) return sharedPassword(link, j.name);
     if (!res.ok || j.ok === false) throw new Error(j.error || "This link doesn't work");
   } catch (e) { app.append(el("div", "center", e.message)); return; }
   document.title = `${j.name} · Crate`;
@@ -1796,6 +1885,7 @@ async function showShared(link) {
   const pid = "s:" + link;
   const q = [...j.versions].reverse().filter((v) => v.audio).map((v) => ({
     pid, hash: v.audio.hash, vn: v.n, title: `${j.name} · v${v.n}`, sub: `${v.by} · ${v.audio.name}`, peaks: v.audio.peaks || [], duration: v.audio.duration || 0,
+    lufs: v.audio.lufs ?? null, project: j.name, by: v.by,
   }));
   if (q.length) {
     const all = el("button", "btn", "▶ Play the newest version");
@@ -1820,6 +1910,18 @@ async function showShared(link) {
     const meta = [v.tempo ? `${Math.round(v.tempo)} BPM` : "", v.fl_version ? `FL Studio ${v.fl_version}` : "", v.package ? `with samples (${v.package} files)` : ""].filter(Boolean);
     if (meta.length) c.append(el("div", "meta", meta.join(" · ")));
     if (!v.audio) c.append(el("div", "dim small", "No bounce to listen to for this version."));
+    if (v.audio && j.downloads) {
+      const dl = el("button", "btn small", `⬇ Download ${v.audio.name}`);
+      dl.onclick = async () => {
+        try {
+          const res = await fetch(`/collab/api/public/${encodeURIComponent(link)}/download`, { method: "POST", headers: shareHeaders(link), body: JSON.stringify({ hash: v.audio.hash }) });
+          const r = await res.json();
+          if (!res.ok || r.ok === false) throw new Error(r.error || "Can't download");
+          location.href = r.url;
+        } catch (e) { toast(e.message); }
+      };
+      c.append(dl);
+    }
     if ((v.stems || []).length) c.append(stemsSection(pid, v, j.name, false));
     if (v.plugins.length) {
       const chips = el("div", "chips");
@@ -1837,8 +1939,39 @@ async function showShared(link) {
     list.append(c);
   }
   app.append(list);
-  app.append(el("p", "dim small", "Shared with Crate Collab: versions of an FL Studio project, made by the people above. Listening only."));
+  app.append(el("p", "dim small", `Shared with Crate Collab: versions of an FL Studio project, made by the people above.${j.downloads ? "" : " Listening only."}${j.expires ? ` This link works until ${new Date(j.expires * 1000).toLocaleDateString()}.` : ""}`));
 }
+
+/** A locked public link: ask for the password. */
+function sharedPassword(link, name) {
+  const app = $("app");
+  app.innerHTML = "";
+  const box = el("div", "card share-lock");
+  box.append(el("div", "eyebrow", "Shared project"), el("h1", "", name || "Locked"), el("div", "dim", "🔒 This link needs a password. Ask the person who sent it."));
+  const inp = el("input");
+  inp.type = "password";
+  inp.placeholder = "Password";
+  inp.setAttribute("aria-label", "Password");
+  const go = el("button", "btn accent", "Open");
+  const tryIt = async () => {
+    go.disabled = true;
+    try {
+      const res = await fetch(`/collab/api/public/${encodeURIComponent(link)}/unlock`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: inp.value }) });
+      const r = await res.json();
+      if (!res.ok || r.ok === false) throw new Error(r.error || "Wrong password");
+      try { sessionStorage.setItem("crate.sharekey." + link, r.key); } catch {}
+      showShared(link);
+    } catch (e) { toast(e.message); go.disabled = false; inp.select(); }
+  };
+  go.onclick = tryIt;
+  inp.onkeydown = (e) => { if (e.key === "Enter") tryIt(); };
+  const row = el("div", "row");
+  row.append(inp, go);
+  box.append(row);
+  app.append(box);
+  inp.focus();
+}
+
 
 /** Owner: post this project's uploads, stem requests and delivered stems in a Discord channel. */
 function discordCard(id, connected) {
@@ -1886,7 +2019,7 @@ async function playUrl(pid, hash) {
   if (String(pid).startsWith("s:")) {
     // public project link: no sign-in
     const res = await fetch(`/collab/api/public/${encodeURIComponent(pid.slice(2))}/play`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hash }),
+      method: "POST", headers: shareHeaders(pid.slice(2)), body: JSON.stringify({ hash }),
     });
     j = await res.json();
     if (!res.ok || j.ok === false) throw new Error(j.error || "Can't play this");
@@ -1903,6 +2036,8 @@ function versionQueue(p) {
     pid: p.id, hash: v.audio.hash, vn: v.n,
     title: `${p.name} · v${v.n}`, sub: `${nameOf(v.by)} · ${v.audio.name}`,
     peaks: v.audio.peaks || [], duration: v.audio.duration || 0,
+    project: p.name, by: nameOf(v.by), cover: (p.release && p.release.cover) || "",
+    lufs: v.audio.lufs ?? null,
   }));
 }
 
@@ -1921,9 +2056,31 @@ async function playItem(queue, i, keepTime) {
   }
   try { await player.audio.play(); } catch {}
   renderPlayer();
-  if ("mediaSession" in navigator) {
-    navigator.mediaSession.metadata = new MediaMetadata({ title: it.title, artist: it.sub, album: "Crate" });
-  }
+  lockScreen(it);
+}
+
+/** Lock screen / Control Center / headphones: title, cover art, play state and a scrubber. */
+function lockScreen(it) {
+  if (!("mediaSession" in navigator) || !window.MediaMetadata || !it) return;
+  const art = new URL(it.cover ? coverUrl(it.cover) : "/collab/img/icon-512.png", location.href).href;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: it.vn ? `v${it.vn}${it.by ? " · " + it.by : ""}` : it.title,
+      artist: it.project || it.sub || "",
+      album: "Crate",
+      artwork: [{ src: art, sizes: "512x512", type: it.cover ? "image/jpeg" : "image/png" }],
+    });
+  } catch {}
+}
+let lastPos = 0;
+function lockPosition(force) {
+  if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
+  const a = player.audio, d = a.duration;
+  if (!d || !isFinite(d)) return;
+  const now = Date.now();
+  if (!force && now - lastPos < 1000) return;
+  lastPos = now;
+  try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(a.currentTime, d), playbackRate: a.playbackRate || 1 }); } catch {}
 }
 
 function togglePlay() {
@@ -2044,16 +2201,21 @@ function renderPlayer() {
   mid.append(info, row);
   const ctrl = el("div", "pctrl");
   ctrl.append(prev, pp, next);
-  // ⇄: same moment in the version before (A/B)
-  const other = player.queue[player.i + 1] || player.queue[player.i - 1];
-  if (other && other.vn) {
-    const ab = el("button", "pbtn ab", `⇄ v${other.vn}`);
-    ab.title = `Jump to the same moment in v${other.vn} (compare)`;
-    ab.onclick = () => playItem(player.queue, player.queue.indexOf(other), true);
+  if (it.vn && player.queue.filter((q) => q.vn && q.pid === it.pid).length > 1) {
+    const ab = el("button", "pbtn ab", "A/B");
+    ab.title = "Compare with another version at the same loudness";
+    ab.setAttribute("aria-label", "Compare versions A/B");
+    ab.onclick = () => {
+      const q = player.queue.filter((x) => x.vn && x.pid === it.pid);
+      const other = q[q.indexOf(it) + 1] || q.find((x) => x !== it);
+      player.audio.pause();
+      openAB(q, it, other, player.audio.currentTime || 0);
+    };
     ctrl.append(ab);
   }
-  const close = el("button", "pbtn", "✕");
+  const close = el("button", "pbtn pclose", "✕");
   close.title = "Close the player";
+  close.setAttribute("aria-label", "Close the player");
   close.onclick = () => { player.audio.pause(); player.queue = []; player.i = -1; renderPlayer(); };
   bar.append(ctrl, mid, close);
   player.paint = () => {
@@ -2077,9 +2239,32 @@ function renderPlayer() {
   };
   requestAnimationFrame(player.paint);
 }
-player.audio.addEventListener("timeupdate", () => player.paint && player.paint());
-player.audio.addEventListener("play", () => player.paint && player.paint());
-player.audio.addEventListener("pause", () => player.paint && player.paint());
+player.audio.addEventListener("timeupdate", () => { player.paint && player.paint(); lockPosition(); });
+player.audio.addEventListener("play", () => { player.paint && player.paint(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; });
+player.audio.addEventListener("pause", () => { player.paint && player.paint(); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused"; });
+player.audio.addEventListener("loadedmetadata", () => lockPosition(true));
+player.audio.addEventListener("seeked", () => lockPosition(true));
+
+// The connection can drop mid-song (Wi-Fi to 4G, a dead spot, the phone locked for a while).
+// Like Uplink Radio: get a fresh link and carry on from the same spot instead of just stopping.
+let stallT = 0, retries = 0;
+async function recover(why) {
+  const it = player.queue[player.i];
+  if (!it || !player.audio.src || retries >= 3) return;
+  retries++;
+  const at = player.audio.currentTime || 0, wasPlaying = !player.audio.paused || why === "error";
+  delete player.urls[it.pid + ":" + it.hash];
+  try {
+    player.audio.src = await playUrl(it.pid, it.hash);
+    player.audio.addEventListener("loadedmetadata", () => { player.audio.currentTime = at; }, { once: true });
+    if (wasPlaying) await player.audio.play().catch(() => {});
+  } catch {}
+}
+player.audio.addEventListener("error", () => { if (player.audio.error && player.audio.error.code !== 1) recover("error"); });
+player.audio.addEventListener("stalled", () => { clearTimeout(stallT); stallT = setTimeout(() => recover("stalled"), 10000); });
+player.audio.addEventListener("playing", () => { clearTimeout(stallT); retries = 0; });
+player.audio.addEventListener("waiting", () => { clearTimeout(stallT); stallT = setTimeout(() => { if (!player.audio.paused) recover("waiting"); }, 15000); });
+window.addEventListener("online", () => { if (player.waiting && !player.audio.paused) recover("online"); });
 player.audio.addEventListener("ended", () => { player.paint && player.paint(); });
 for (const ev of ["progress", "loadedmetadata", "canplay", "canplaythrough", "playing", "seeking"]) {
   player.audio.addEventListener(ev, () => { if (ev === "playing" || ev === "canplay") player.waiting = false; player.paint && player.paint(); });
@@ -2095,7 +2280,7 @@ if ("mediaSession" in navigator) {
   navigator.mediaSession.setActionHandler("pause", () => player.audio.pause());
   navigator.mediaSession.setActionHandler("previoustrack", () => playItem(player.queue, player.i - 1));
   navigator.mediaSession.setActionHandler("nexttrack", () => playItem(player.queue, player.i + 1));
-  navigator.mediaSession.setActionHandler("seekto", (d) => { player.audio.currentTime = d.seekTime; });
+  navigator.mediaSession.setActionHandler("seekto", (d) => { player.audio.currentTime = d.seekTime; lockPosition(true); });
 }
 
 /** Waveform + length of an audio file, in the browser (skipped for very big files). */
@@ -2206,6 +2391,20 @@ function versionItem(p, v, prev, latest, myEmail) {
     const ext = (v.file.match(/\.[^.]+$/) || [".flp"])[0];
     dl.onclick = () => download(`/projects/${p.id}/versions/${v.n}/file`, `${stem} [v${v.n} ${nameOf(v.by)}]${ext}`, p.id, v.hash);
     acts.append(dl, bounceButton(p, v));
+    const withAudio = p.versions.filter((x) => x.audio);
+    if (v.audio && withAudio.length > 1) {
+      const abB = el("button", "btn small", "A/B compare");
+      abB.title = "Switch between this and another version while it plays, at the same loudness";
+      abB.onclick = () => {
+        const q = versionQueue(p);
+        const a = q.find((x) => x.vn === v.n);
+        const b = q.find((x) => x.vn < v.n) || q.find((x) => x.vn !== v.n);
+        player.audio.pause();
+        openAB(q, a, b, 0);
+      };
+      acts.append(abB);
+    }
+
     if (v.audio && (v.audio.by === myEmail || v.by === myEmail || p.owner === myEmail)) {
       const rm = el("button", "btn small ghost", "Remove bounce");
       rm.onclick = async () => {
@@ -2440,5 +2639,202 @@ function requestCard(p, r) {
   }
   return c;
 }
+
+// ------------------------------------------------------------------ A/B compare (loudness-matched)
+/** Two versions play in sync; A/B switches instantly. Louder one is turned down to the quieter
+ *  one's loudness (measured by the server, EBU R128), so you hear the mix, not the volume. */
+let abState = null;
+async function openAB(queue, a, b, startAt) {
+  closeAB();
+  if (!a || !b) return toast("Needs two versions with a bounce");
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const st = { queue, a, b, side: "A", match: true, els: {}, gains: {}, ctx: Ctx ? new Ctx() : null, raf: 0, sync: 0 };
+  abState = st;
+  document.body.classList.add("ab-open");
+  const box = el("div", "ab-panel");
+  box.id = "ab-panel";
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-label", "A/B compare");
+  document.body.append(box);
+  const load = async (key, it) => {
+    const e = new Audio();
+    e.crossOrigin = "anonymous";
+    e.preload = "auto";
+    e.playsInline = true;
+    e.src = await playUrl(it.pid, it.hash);
+    st.els[key] = e;
+    if (st.ctx) {
+      const g = st.ctx.createGain();
+      st.ctx.createMediaElementSource(e).connect(g).connect(st.ctx.destination);
+      st.gains[key] = g;
+    }
+    e.addEventListener("ended", () => paintAB());
+  };
+  try { await Promise.all([load("A", a), load("B", b)]); }
+  catch (e) { closeAB(); return toast(e.message); }
+  if (abState !== st) return;
+  for (const e of Object.values(st.els)) e.currentTime = startAt || 0;
+  applyAB();
+  renderAB();
+  // keep B on A's clock
+  st.sync = setInterval(() => {
+    const [x, y] = [st.els.A, st.els.B];
+    if (!x || !y || x.paused) return;
+    if (Math.abs(x.currentTime - y.currentTime) > 0.04 && y.currentTime < (y.duration || 1e9)) y.currentTime = x.currentTime;
+  }, 500);
+  const tick = () => { if (abState !== st) return; paintAB(); st.raf = requestAnimationFrame(tick); };
+  st.raf = requestAnimationFrame(tick);
+}
+
+/** Gains: the side you listen to is on, the other silent; loudness matched down to the quieter one. */
+function applyAB() {
+  const st = abState;
+  if (!st) return;
+  const la = st.a.lufs, lb = st.b.lufs;
+  const can = st.match && la != null && lb != null;
+  const quiet = can ? Math.min(la, lb) : 0;
+  const lin = (l) => (can ? Math.pow(10, (quiet - l) / 20) : 1);
+  const vol = { A: lin(la), B: lin(lb) };
+  for (const k of ["A", "B"]) {
+    const on = st.side === k ? 1 : 0;
+    if (st.gains[k]) {
+      const g = st.gains[k].gain;
+      g.cancelScheduledValues(st.ctx.currentTime);
+      g.setTargetAtTime(on * vol[k], st.ctx.currentTime, 0.008); // no click
+    } else if (st.els[k]) {
+      st.els[k].muted = !on;
+      try { st.els[k].volume = vol[k]; } catch {}
+    }
+  }
+}
+
+function abPlay() {
+  const st = abState;
+  if (!st) return;
+  if (st.ctx && st.ctx.state === "suspended") st.ctx.resume();
+  const [x, y] = [st.els.A, st.els.B];
+  if (x.paused) { y.currentTime = x.currentTime; x.play().catch(() => {}); y.play().catch(() => {}); }
+  else { x.pause(); y.pause(); }
+  paintAB();
+}
+
+function abSwitch(side) {
+  const st = abState;
+  if (!st) return;
+  st.side = side || (st.side === "A" ? "B" : "A");
+  applyAB();
+  paintAB();
+}
+
+function closeAB() {
+  const st = abState;
+  if (!st) return;
+  abState = null;
+  cancelAnimationFrame(st.raf);
+  clearInterval(st.sync);
+  for (const e of Object.values(st.els)) { e.pause(); e.removeAttribute("src"); e.load(); }
+  if (st.ctx) st.ctx.close().catch(() => {});
+  $("ab-panel")?.remove();
+  document.body.classList.remove("ab-open");
+}
+
+function renderAB() {
+  const st = abState, box = $("ab-panel");
+  if (!st || !box) return;
+  box.innerHTML = "";
+  const head = el("div", "ab-head");
+  head.append(el("b", "", "A/B compare"), el("span", "dim small", st.a.project || ""));
+  const x = el("button", "pbtn", "✕");
+  x.title = "Close";
+  x.setAttribute("aria-label", "Close A/B compare");
+  x.onclick = closeAB;
+  head.append(x);
+  const sides = el("div", "ab-sides");
+  for (const k of ["A", "B"]) {
+    const it = k === "A" ? st.a : st.b;
+    const btn = el("button", "ab-side");
+    btn.dataset.side = k;
+    btn.append(el("span", "ab-letter", k));
+    const pick = el("select", "ab-pick");
+    pick.setAttribute("aria-label", `Version for ${k}`);
+    for (const q of st.queue) {
+      const o = el("option", "", `v${q.vn}`);
+      o.value = q.vn;
+      if (q.vn === it.vn) o.selected = true;
+      pick.append(o);
+    }
+    pick.onclick = (e) => e.stopPropagation();
+    pick.onchange = () => {
+      const nq = st.queue.find((q) => String(q.vn) === pick.value);
+      const t = st.els.A.currentTime;
+      const ra = k === "A" ? nq : st.a, rb = k === "B" ? nq : st.b;
+      openAB(st.queue, ra, rb, t);
+    };
+    btn.append(pick, el("span", "ab-lufs", it.lufs != null ? `${it.lufs.toFixed(1)} LUFS` : "loudness not measured yet"));
+    btn.onclick = () => abSwitch(k);
+    sides.append(btn);
+  }
+  const wave = el("canvas", "ab-wave");
+  wave.onclick = (e) => {
+    const r = wave.getBoundingClientRect();
+    const d = st.els.A.duration || 0;
+    const t = ((e.clientX - r.left) / r.width) * d;
+    for (const a of Object.values(st.els)) a.currentTime = t;
+  };
+  const row = el("div", "ab-row");
+  const play = el("button", "pbtn ab-play", "▶");
+  play.setAttribute("aria-label", "Play or pause both");
+  play.onclick = abPlay;
+  const time = el("span", "ab-time", "0:00");
+  const swap = el("button", "btn small accent", "Switch A/B");
+  swap.title = "Or press Tab / A / B";
+  swap.onclick = () => abSwitch();
+  const m = el("label", "check small");
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.checked = st.match;
+  cb.onchange = () => { st.match = cb.checked; applyAB(); paintAB(); };
+  m.append(cb, el("span", "", " Match loudness"));
+  row.append(play, time, swap, m);
+  const note = el("div", "ab-note dim small");
+  box.append(head, sides, wave, row, note);
+  paintAB();
+}
+
+function paintAB() {
+  const st = abState, box = $("ab-panel");
+  if (!st || !box) return;
+  const cur = st.side === "A" ? st.a : st.b;
+  const e = st.els.A;
+  for (const b of box.querySelectorAll(".ab-side")) b.classList.toggle("on", b.dataset.side === st.side);
+  const play = box.querySelector(".ab-play");
+  if (play) play.textContent = e && !e.paused ? "❚❚" : "▶";
+  const time = box.querySelector(".ab-time");
+  if (time && e) time.textContent = `${fmtTime(e.currentTime)} / ${fmtTime(e.duration || cur.duration || 0)}`;
+  const cv = box.querySelector(".ab-wave");
+  if (cv && e) drawWave(cv, cur.peaks, e.duration ? e.currentTime / e.duration : 0, 0, []);
+  const note = box.querySelector(".ab-note");
+  if (note) {
+    const la = st.a.lufs, lb = st.b.lufs;
+    if (!st.match) note.textContent = "Loudness matching off: you hear both as they are.";
+    else if (la == null || lb == null) note.textContent = "Loudness isn't measured for one of these yet (the server does it in the background), so they play as they are.";
+    else {
+      const diff = Math.abs(la - lb);
+      const louder = la > lb ? `A (v${st.a.vn})` : `B (v${st.b.vn})`;
+      note.textContent = diff < 0.2 ? "Both are equally loud." : `${louder} is ${diff.toFixed(1)} dB louder, so it's turned down while you compare.`;
+    }
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!abState || /input|textarea|select/i.test(e.target.tagName)) return;
+  if (e.key === "Tab") { e.preventDefault(); abSwitch(); }
+  else if (e.key === "a" || e.key === "A") abSwitch("A");
+  else if (e.key === "b" || e.key === "B") abSwitch("B");
+  else if (e.key === " ") { e.preventDefault(); e.stopPropagation(); abPlay(); }
+  else if (e.key === "Escape") closeAB();
+}, true);
+window.addEventListener("hashchange", closeAB);
+
 
 route();
