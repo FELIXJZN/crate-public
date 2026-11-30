@@ -403,7 +403,7 @@ input:focus, select:focus { border-color: var(--accent); }
   --radius: 10px; --stripe: repeating-linear-gradient(-45deg, #d6313b 0 8px, #fff8ec 8px 16px); --scan-opacity: 0;
   --glow: 0 0 8px rgba(232,194,90,.35);
 }
-[data-theme="christmas"] .brand-mark::after { content: " ❄"; font-size: .8em; color: #e8c25a; }
+[data-theme="christmas"] .brand-name::after { content: " ❄"; font-size: .8em; color: #e8c25a; }
 .snow { display: none; }
 [data-theme="christmas"] .snow {
   display: block; pointer-events: none; position: fixed; inset: 0; z-index: 49; opacity: .55;
@@ -863,5 +863,7 @@ body:has(.app-player:not(.hidden)) .pj-detail { padding-bottom: 90px; }
 [data-theme="crate-ember"] .pj-item.sel, [data-theme="crate-ember"] .pj-item.active { border-color: var(--accent); box-shadow: var(--glow); background: var(--panel); }
 [data-theme="crate-ember"] .pj-rel-cover, [data-theme="crate-ember"] .pj-rel-pill, [data-theme="crate-ember"] .stack-ms, [data-theme="crate-ember"] .pill { border-radius: 4px; }
 [data-theme="crate-ember"] .stack .pbtn { border-radius: 5px; }
-.brand-mark .crate-mark { width: 100%; height: 100%; display: block; filter: drop-shadow(0 0 6px rgba(255, 80, 60, .5)); }
+/* the logo is always 26 px, whatever the theme (it used to stretch to the full width outside the Crate themes) */
+.brand-mark { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; align-self: center; }
+.brand-mark .crate-mark { width: 26px; height: 26px; display: block; filter: drop-shadow(0 0 6px rgba(255, 80, 60, .5)); }
 html.lowpower .crate-mark { filter: none; }
