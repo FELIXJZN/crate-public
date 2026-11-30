@@ -531,7 +531,7 @@ const dirOf = (p) => p.replace(/[\\/][^\\/]*$/, "");
 const sep = (p) => (p.includes("\\") ? "\\" : "/");
 const nameOf = (email) => collab.names[email] || (email || "").split("@")[0];
 collab.checked = new Set();
-collab.golds = new Set(); // 4rden's close friends: gold check
+collab.golds = new Set(); // the owner's close friends: gold check
 collab.badgeMap = {}; // email → badges, from servers that send them
 // Crate's own badges (same as Crate Collab): diamond = check level, square = role.
 // Crate badges: diamond = check level, rounded square = role. 24×24, colours via CSS vars.
@@ -549,8 +549,8 @@ const BADGE_SVG = {
   donator: svg(`${SQ_OUT} fill="#ff7a1a"/>${SQ_IN} fill="#0b0b0c"/><g fill="#fff" shape-rendering="crispEdges"><rect x="5.2" y="8.6" width="13.6" height="1"/><rect x="5.6" y="9.6" width="5" height="1"/><rect x="6" y="10.6" width="4.2" height="1"/><rect x="6.6" y="11.6" width="3" height=".9"/><rect x="11.4" y="9.6" width="1.2" height="1"/><rect x="13.4" y="9.6" width="5" height="1"/><rect x="13.8" y="10.6" width="4.2" height="1"/><rect x="14.4" y="11.6" width="3" height=".9"/></g><g fill="#ff7a1a" shape-rendering="crispEdges"><rect x="6.6" y="9.6" width=".8" height=".8"/><rect x="8.2" y="9.6" width=".8" height=".8"/><rect x="7.4" y="10.6" width=".8" height=".8"/><rect x="14.4" y="9.6" width=".8" height=".8"/><rect x="16" y="9.6" width=".8" height=".8"/><rect x="15.2" y="10.6" width=".8" height=".8"/></g>`),
 };
 const BADGE_TITLE = {
-  verified: "Checked by 4rden",
-  friend: "Close friend of 4rden",
+  verified: "Checked by the server owner",
+  friend: "Close friend of the server owner",
   vip: "VIP",
   mod: "Moderator",
   admin: "Admin",
@@ -859,7 +859,7 @@ function collabPanel(p) {
         const base = collab.status.server;
         const text = `Hey! I'd like to make music together in Crate 🎛️
 
-1. Send me the Google email you'll sign in with — I'll let you in.
+1. Ask me to let you in (I add your Google email on the server).
 2. Download the Crate app for Windows: ${base}/updates/windows
    (Windows says "unknown publisher" → More info → Run anyway.)
 3. In Crate → Projects → Collab → Sign in with Google (same account).

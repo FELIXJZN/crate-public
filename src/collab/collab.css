@@ -617,3 +617,83 @@ html.ios .tab span { overflow: hidden; text-overflow: ellipsis; white-space: now
 html.ios-standalone { height: var(--app-h, 100%); overflow: hidden; }
 html.ios-standalone body { position: fixed; inset: 0; height: var(--app-h, 100%); overflow-x: hidden; overflow-y: auto;
   -webkit-overflow-scrolling: touch; overscroll-behavior: none; }
+
+/* ---- A/B compare */
+.ab-panel { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); width: min(620px, calc(100vw - 24px)); z-index: 60;
+  background: var(--bg-2, #1d1f23); border: 1px solid var(--line); border-radius: var(--r, 6px); box-shadow: 0 20px 60px #000a; padding: 14px; display: grid; gap: 10px; }
+.ab-head { display: flex; align-items: center; gap: 10px; }
+.ab-head .pbtn { margin-left: auto; }
+.ab-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ab-side { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; align-items: center; gap: 2px 10px; text-align: left;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r, 6px); background: transparent; color: var(--text); cursor: pointer; min-width: 0; }
+.ab-side.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ab-letter { grid-row: span 2; font: 800 26px var(--mono); color: var(--dim); }
+.ab-side.on .ab-letter { color: var(--accent); }
+.ab-pick { min-width: 0; }
+.ab-lufs { font: 11px var(--mono); color: var(--dim); }
+.ab-wave { width: 100%; height: 56px; cursor: pointer; display: block; }
+.ab-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ab-time { font: 12px var(--mono); color: var(--dim); }
+.ab-row .check { margin-left: auto; }
+html.ios .ab-panel { bottom: calc(env(safe-area-inset-bottom) + 70px); }
+html.ios .ab-side { padding: 12px; }
+.cm.reply { margin-left: 36px; }
+.cm-reply-btn { background: none; border: 0; padding: 2px 0; color: var(--dim); font-size: 12px; cursor: pointer; }
+.cm-reply-btn:hover { color: var(--accent); }
+.cm-replybox { display: flex; gap: 8px; margin-left: 36px; list-style: none; }
+.cm-replybox input { flex: 1; min-width: 0; }
+
+/* ---- public link settings + insights */
+.share-settings { margin-top: 10px; }
+.share-settings[open] { display: grid; gap: 8px; }
+.share-settings summary { cursor: pointer; }
+.insights { margin-top: 12px; display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.ins-stats { display: flex; gap: 18px; }
+.ins-stat { display: grid; }
+.ins-stat b { font: 800 22px var(--mono); color: var(--accent); }
+.share-lock { box-sizing: border-box; max-width: min(460px, 100%); margin: 40px auto; display: grid; gap: 10px; }
+.share-lock .row input { flex: 1; min-width: 0; }
+
+/* checkboxes keep their size everywhere (the phone style makes text inputs full width) */
+.check input[type=checkbox], input[type=checkbox] { width: 18px !important; height: 18px; min-height: 0 !important; flex: none; padding: 0; margin: 0 4px 0 0; }
+.check { display: flex; align-items: center; gap: 6px; }
+
+/* ---- finishing touches on phones */
+body.ab-open #player { display: none; }
+@media (max-width: 640px) {
+  .player { position: fixed; }
+  .player .pclose { position: absolute; top: 8px; right: 8px; min-width: 30px; height: 30px; padding: 0; font-size: 12px; }
+  .player .pmid { padding-right: 34px; }
+  .pctrl { flex-wrap: nowrap; justify-content: space-between; }
+  .pctrl .pbtn { padding: 0 8px; }
+}
+/* text in boxes: cut off with … instead of mid-word, and placeholders that fit */
+input[readonly] { text-overflow: ellipsis; }
+input::placeholder, textarea::placeholder { text-overflow: ellipsis; }
+.share-settings input[type=password] { font-family: var(--font); }
+
+/* ---- phones: calmer, more compact (less "in your face"); iPad keeps the roomier sizes.
+   Touch targets stay ≥ 36 px. Text fields stay 15 px+ (no zoom on focus: maximum-scale=1). */
+html.ios-phone body { font-size: 14.5px; }
+html.ios-phone main { padding: 12px max(14px, env(safe-area-inset-right)) 20px max(14px, env(safe-area-inset-left)); }
+html.ios-phone h1 { font-size: 24px; line-height: 1.15; }
+html.ios-phone h2 { font-size: 11.5px; margin: 20px 2px 6px; }
+html.ios-phone h3 { font-size: 15px; }
+html.ios-phone .eyebrow { font-size: 10.5px; }
+html.ios-phone .btn { min-height: 38px; padding: 8px 14px; border-radius: 10px; font-size: 14px; }
+html.ios-phone .btn.small { min-height: 34px; padding: 5px 11px; font-size: 13px; }
+html.ios-phone input, html.ios-phone textarea, html.ios-phone select { font-size: 15px; min-height: 40px; border-radius: 10px; }
+html.ios-phone .card { border-radius: 14px; padding: 12px 14px; }
+html.ios-phone .top { padding-top: calc(8px + env(safe-area-inset-top)); padding-bottom: 8px; }
+html.ios-phone .tab { min-height: 46px; font-size: 10px; }
+html.ios-phone .tab svg { width: 20px; height: 20px; }
+html.ios-phone .player { padding: 8px 10px; border-radius: 14px; gap: 6px; }
+html.ios-phone .pbtn { min-width: 34px; height: 34px; font-size: 13px; }
+html.ios-phone .pbtn.big { min-width: 42px; height: 42px; font-size: 15px; }
+html.ios-phone .pwave { height: 28px; }
+html.ios-phone .inbox-item { padding: 11px 12px; gap: 10px; }
+html.ios-phone .avatar.small { width: 32px; height: 32px; font-size: 13px; }
+html.ios-phone .ab-panel { padding: 12px; gap: 8px; }
+html.ios-phone .ab-letter { font-size: 22px; }
+html.ios-phone .ins-stat b { font-size: 18px; }
+html.ios-phone .vplay { width: 28px; height: 28px; }

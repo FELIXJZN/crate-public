@@ -14,6 +14,7 @@
 //!   CRATE_WEB_DIR          folder with the web pages               (default: ./web)
 
 mod collab;
+mod loudness;
 mod updates;
 
 use axum::{

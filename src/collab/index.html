@@ -16,12 +16,14 @@
       if (q === "ios" || q === "desktop") localStorage.setItem("crate.collab.ui", q);
       var pick = localStorage.getItem("crate.collab.ui");
       var ua = navigator.userAgent;
-      var phone = /iPhone|iPod/.test(ua);
+      var android = /Android/.test(ua) && /Mobile/.test(ua); // Android phones get the phone layout too
+      var phone = /iPhone|iPod/.test(ua) || android;
       var pad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
       var ios = pick ? pick === "ios" : (phone || pad);
       if (ios) {
         var c = document.documentElement.classList;
         c.add("ios", pad && !phone ? "ios-pad" : "ios-phone");
+        if (android) c.add("android");
         if (navigator.standalone) {
           c.add("ios-standalone");
           // Home Screen app: iOS reports the page 47 pt short (it leaves out the status bar) and clips
@@ -43,7 +45,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
   <meta name="theme-color" content="#18191c" />
-  <link rel="stylesheet" href="collab.css?v=0.7.16" />
+  <link rel="stylesheet" href="collab.css?v=0.7.18" />
 </head>
 <body>
   <header class="top">
@@ -71,7 +73,7 @@
   <nav id="tabbar" class="tabbar" aria-label="Sections"></nav>
   <div id="toast" class="toast hidden"></div>
   <div class="snow" aria-hidden="true"></div>
-  <script src="stemstack.js?v=0.7.16"></script>
-  <script src="collab.js?v=0.7.16"></script>
+  <script src="stemstack.js?v=0.7.18"></script>
+  <script src="collab.js?v=0.7.18"></script>
 </body>
 </html>
