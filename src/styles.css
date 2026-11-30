@@ -152,7 +152,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .seg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
 .check { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
-.check input { accent-color: var(--accent); }
+.check input { accent-color: var(--accent); flex: none; } /* don't shrink when the label wraps */
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
 #key-filter { width: 100%; }
 

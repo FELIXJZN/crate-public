@@ -531,7 +531,7 @@ const dirOf = (p) => p.replace(/[\\/][^\\/]*$/, "");
 const sep = (p) => (p.includes("\\") ? "\\" : "/");
 const nameOf = (email) => collab.names[email] || (email || "").split("@")[0];
 collab.checked = new Set();
-collab.golds = new Set(); // the owner's close friends: gold check
+collab.golds = new Set(); // 4rden's close friends: gold check
 collab.badgeMap = {}; // email → badges, from servers that send them
 // Crate's own badges (same as Crate Collab): diamond = check level, square = role.
 // Crate badges: diamond = check level, rounded square = role. 24×24, colours via CSS vars.
@@ -549,8 +549,8 @@ const BADGE_SVG = {
   donator: svg(`${SQ_OUT} fill="#ff7a1a"/>${SQ_IN} fill="#0b0b0c"/><g fill="#fff" shape-rendering="crispEdges"><rect x="5.2" y="8.6" width="13.6" height="1"/><rect x="5.6" y="9.6" width="5" height="1"/><rect x="6" y="10.6" width="4.2" height="1"/><rect x="6.6" y="11.6" width="3" height=".9"/><rect x="11.4" y="9.6" width="1.2" height="1"/><rect x="13.4" y="9.6" width="5" height="1"/><rect x="13.8" y="10.6" width="4.2" height="1"/><rect x="14.4" y="11.6" width="3" height=".9"/></g><g fill="#ff7a1a" shape-rendering="crispEdges"><rect x="6.6" y="9.6" width=".8" height=".8"/><rect x="8.2" y="9.6" width=".8" height=".8"/><rect x="7.4" y="10.6" width=".8" height=".8"/><rect x="14.4" y="9.6" width=".8" height=".8"/><rect x="16" y="9.6" width=".8" height=".8"/><rect x="15.2" y="10.6" width=".8" height=".8"/></g>`),
 };
 const BADGE_TITLE = {
-  verified: "Checked by the server owner",
-  friend: "Close friend of the server owner",
+  verified: "Checked by 4rden",
+  friend: "Close friend of 4rden",
   vip: "VIP",
   mod: "Moderator",
   admin: "Admin",
@@ -702,7 +702,7 @@ async function collabSignIn(btn) {
     toast("Sign-in timed out. Try again.");
   } catch (e) { toast(String(e), 6000); }
   btn.disabled = false;
-  btn.textContent = "Sign in with Google";
+  btn.textContent = "Sign in (Google or Discord)";
 }
 
 function renderCollabSidebar() {
@@ -711,8 +711,8 @@ function renderCollabSidebar() {
   b.innerHTML = "";
   const st = collab.status;
   if (!st?.signed_in) {
-    b.append(el("div", "hint", "Share projects with people the server owner let in. Sign in with Google."));
-    const btn = el("button", "btn btn-accent wide", "Sign in with Google");
+    b.append(el("div", "hint", "Sign in to Crate Collab to share projects, send versions and listen together."));
+    const btn = el("button", "btn btn-accent wide", "Sign in (Google or Discord)");
     btn.onclick = () => collabSignIn(btn);
     b.append(btn);
     return;
@@ -850,7 +850,7 @@ function collabPanel(p) {
     unlink.title = "Stop linking this local project to the shared one (nothing is deleted)";
     unlink.onclick = async () => { await inv("collab_link", { local: p.path, project: null }); await collabRefresh(); renderDetail(); };
     const invite = el("button", "btn", "Invite…");
-    invite.title = "Copy a ready-to-send invite (app download and web link)";
+    invite.title = "Copy a ready-to-send invite (sign-in, app download, web link)";
     invite.onclick = async () => {
       const email = rp.owner === r.me ? prompt("Add someone to this project? Their Google email (or leave empty):", "") : "";
       if (email === null) return;
@@ -859,7 +859,7 @@ function collabPanel(p) {
         const base = collab.status.server;
         const text = `Hey! I'd like to make music together in Crate 🎛️
 
-1. Ask me to let you in (I add your Google email on the server).
+1. Send me the Google email you'll sign in with — I'll let you in.
 2. Download the Crate app for Windows: ${base}/updates/windows
    (Windows says "unknown publisher" → More info → Run anyway.)
 3. In Crate → Projects → Collab → Sign in with Google (same account).
