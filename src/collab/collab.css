@@ -1,12 +1,14 @@
 :root {
-  /* Crate Listen look: dark studio, orange accent, Inter + JetBrains Mono */
-  --bg: #121315; --bg-2: #18191c; --panel: #1d1f23; --panel-2: #24272c; --line: #2f333a;
-  --text: #d9dcdf; --hi: #f2f3f4; --dim: #8b9098; --accent: #ff7a1a; --accent-2: #ffb020; --ink: #141414;
+  /* Crate Ember: near-black, square frames, orange→red gradient with a soft glow (from the Crate mark) */
+  --bg: #0a0a0b; --bg-2: #101012; --panel: #151517; --panel-2: #1d1d20; --line: #2a2a2e;
+  --text: #dcdcdf; --hi: #f6f6f7; --dim: #8c8c94; --accent: #ff5f3c; --accent-2: #ff9a3d; --ink: #0b0b0c;
+  --grad: linear-gradient(135deg, #ff8a3d 0%, #ff5a3c 55%, #ff2e5a 100%);
+  --glow: 0 0 0 1px rgba(255, 90, 60, .35), 0 0 22px rgba(255, 70, 60, .28);
   --ok: #4fd17a; --bad: #ff6b6b; --blue: #5fb0ff;
   --font: Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --disp: Inter, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
-  --r: 14px;
+  --r: 6px;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -22,8 +24,8 @@ a:hover { text-decoration: underline; }
   display: flex; align-items: center; gap: 14px; padding: 12px 20px;
   background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
 }
-.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px;
-  background: repeating-linear-gradient(-45deg, var(--accent) 0 8px, var(--ink) 8px 16px); opacity: .85; }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+  background: var(--grad); box-shadow: 0 0 14px rgba(255, 70, 60, .55); }
 .brand { font: 800 16px/1 var(--mono); letter-spacing: .28em; color: var(--text); }
 .brand:hover { text-decoration: none; }
 .mark { color: var(--accent); }
@@ -115,10 +117,9 @@ ol.start li { padding-left: 4px; }
 
 /* ============================================================ Crate Listen look */
 body { -webkit-font-smoothing: antialiased; }
-.top { background: var(--bg-2); border-bottom: 1px solid var(--line); padding-top: 18px; }
-.top::after { display: none; }
-.top::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px;
-  background: repeating-linear-gradient(-45deg, var(--accent) 0 8px, var(--ink) 8px 16px); }
+.top { background: var(--bg-2); border-bottom: 0; padding-top: 14px; }
+.top::before { display: none; }
+/* (the bottom gradient line with glow is .top::after above) */
 .brand { font: 800 14px/1 var(--mono); letter-spacing: .28em; color: var(--text); display: flex; align-items: center; gap: 8px; }
 .brand .sub { color: var(--accent); font: 800 14px/1 var(--mono); letter-spacing: .28em; text-transform: uppercase; }
 .mark { color: var(--accent); }
@@ -572,3 +573,29 @@ html.ios .foot { padding-bottom: 140px; }
   .stack-sub { display: none; }
 }
 .req-ch summary { cursor: pointer; }
+
+/* ---------- Windows "reduce animations" setting */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+  .snow { display: none !important; }
+}
+
+
+/* ---------- Crate Ember details: the mark, gradient buttons with glow, square corners */
+.crate-mark { width: 22px; height: 22px; vertical-align: -5px; filter: drop-shadow(0 0 8px rgba(255, 80, 60, .55)); }
+.brand .mark { display: inline-flex; }
+.btn.accent, .btn:not(.ghost):not(.small):not(.danger), .ptab.on, .lib-f.on, .rel-store.first {
+  background: var(--grad); border-color: transparent; color: #140806; box-shadow: var(--glow);
+}
+.btn.accent:hover, .btn:not(.ghost):not(.small):not(.danger):hover { filter: brightness(1.08); }
+.ptab, .lib-f, .rel-store, .rel-pill, .stack-ms, .chip { border-radius: 4px !important; }
+.rel-hero, .rel-card, .lib-card, .stack, .card { border-radius: var(--r); }
+.rel-cover.big { box-shadow: 0 0 40px rgba(255, 70, 60, .18); }
+.lib-card.on, .rel-ver.master { box-shadow: var(--glow); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent) !important; box-shadow: 0 0 0 1px var(--accent), 0 0 16px rgba(255, 80, 60, .25); }
+body { background: radial-gradient(1200px 500px at 50% -200px, rgba(255, 80, 50, .07), transparent 70%), var(--bg); }
+
+/* Ember: square buttons everywhere (the round pill shapes belonged to the old look) */
+.btn, .chip, .toast, .pbtn, .ptab, .rel-btns .btn, .rel-cover-btn, .contact .tag, .shared-ver .chip, .vplay, .kofi-btn { border-radius: 5px; }
+.pbtn.big { border-radius: 6px; }
+html.xmas .top::after { box-shadow: none; }

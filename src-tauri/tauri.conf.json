@@ -55,7 +55,7 @@
     "longDescription": "Crate: version history for your FL Studio projects (every save is kept; star the versions you want) and Crate Collab to send versions to collaborators and get theirs back.",
     "windows": {
       "webviewInstallMode": {
-        "type": "downloadBootstrapper",
+        "type": "embedBootstrapper",
         "silent": true
       },
       "nsis": {

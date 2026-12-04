@@ -6,7 +6,7 @@ members = ["core", "server", "src-tauri"]
 version = "0.7.14"
 edition = "2021"
 authors = ["Crate contributors"]
-license = "UNLICENSED"
+license = "AGPL-3.0-only"
 
 [profile.release]
 codegen-units = 1

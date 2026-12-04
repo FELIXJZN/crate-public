@@ -2609,6 +2609,15 @@ struct PlayBody {
     download: bool,
     #[serde(default)]
     name: String,
+    /// download the final master with the release info written into the file as tags
+    #[serde(default)]
+    tagged: bool,
+}
+
+/// Play links stay the same for a whole day (expiry rounded to the next midnight + 1 day),
+/// so the browser's cache can reuse a bounce or stem instead of downloading it again.
+fn link_expiry() -> u64 {
+    (now() / 86400 + 2) * 86400
 }
 
 /// A link the <audio> tag can play (it can't send our sign-in header): signed, for one
@@ -2630,6 +2639,21 @@ async fn play_url(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(id)
         .or_else(|| p.versions.iter().flat_map(|v| v.stems.iter()).find(|s| s.hash == b.hash).map(|s| s.name.clone()))
         .or_else(|| if b.download { p.versions.iter().find(|v| v.hash == b.hash).map(|v| v.file.clone()) } else { None });
     let Some(name) = name else { return err(StatusCode::NOT_FOUND, "Nothing to play") };
+    if b.tagged {
+        // only a bounce on a version of this project, with tags from its release info
+        if !p.versions.iter().any(|v| v.audio.as_ref().map(|a| a.hash == b.hash).unwrap_or(false)) {
+            return err(StatusCode::BAD_REQUEST, "Only a version's bounce can be downloaded with tags");
+        }
+        let exp = link_expiry();
+        let ext = name.rsplit('.').next().unwrap_or("wav").to_lowercase();
+        let title = p.release.as_ref().map(|r| r.title.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| p.name.clone());
+        let artists = p.release.as_ref().map(|r| r.artists.trim().to_string()).unwrap_or_default();
+        let base = if artists.is_empty() { title } else { format!("{artists} - {title}") };
+        let n64 = B64.encode(clean_name(&format!("{base}.{ext}"), &name));
+        let payload = format!("tag.{id}.{}.{exp}.{n64}", b.hash);
+        let url = format!("/collab/api/release/{id}/{}?e={exp}&n={n64}&s={}", b.hash, c.sign(&payload));
+        return Json(json!({ "ok": true, "url": url, "expires": exp })).into_response();
+    }
     let (mime, dl_name) = if b.download {
         ("application/octet-stream", clean_name(&b.name, &name))
     } else {
@@ -2638,7 +2662,7 @@ async fn play_url(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(id)
             None => return err(StatusCode::BAD_REQUEST, "That file isn't audio the browser can play"),
         }
     };
-    let exp = now() + 12 * 3600;
+    let exp = link_expiry();
     let (m64, n64) = (B64.encode(mime), B64.encode(&dl_name));
     let payload = format!("play.{}.{exp}.{m64}.{n64}", b.hash);
     let url = format!("/collab/api/play/{}?e={exp}&m={m64}&n={n64}&s={}", b.hash, c.sign(&payload));
@@ -2664,6 +2688,11 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
         return err(StatusCode::NOT_FOUND, "Not found");
     }
     let mime = B64.decode(&q.m).ok().and_then(|m| String::from_utf8(m).ok()).unwrap_or_else(|| "audio/mpeg".into());
+    // files are stored by their hash, so they never change: the browser may keep them
+    let etag = format!("\"{hash}\"");
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.contains(&hash)).unwrap_or(false) {
+        return Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag).body(Body::empty()).unwrap();
+    }
     let Ok(mut f) = tokio::fs::File::open(c.blob(&hash)).await else { return err(StatusCode::NOT_FOUND, "File is missing on the server") };
     let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| parse_range(v, len));
@@ -2688,7 +2717,8 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, end - start + 1)
-        .header(header::CACHE_CONTROL, "private, max-age=3600");
+        .header(header::ETAG, etag)
+        .header(header::CACHE_CONTROL, "private, max-age=86400, immutable");
     if status == StatusCode::PARTIAL_CONTENT {
         r = r.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
@@ -2699,6 +2729,120 @@ async fn play(State(c): State<SharedCollab>, headers: HeaderMap, UrlPath(hash): 
         r = r.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{utf8}"));
     }
     r.body(body).unwrap()
+}
+
+#[derive(Deserialize)]
+struct TagQuery {
+    e: u64,
+    n: String,
+    s: String,
+}
+
+/// The final master with the release info baked in: title, artists, label, date, ISRC,
+/// UPC, genre, BPM, key, credits and the cover art. Tags go into a copy, never the original.
+async fn release_download(State(c): State<SharedCollab>, UrlPath((id, hash)): UrlPath<(String, String)>, Query(q): Query<TagQuery>) -> Response {
+    let expected = c.sign(&format!("tag.{id}.{hash}.{}.{}", q.e, q.n));
+    if q.e < now() || expected.len() != q.s.len() || expected.bytes().zip(q.s.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) != 0 {
+        return err(StatusCode::FORBIDDEN, "This download link has expired. Reload the page.");
+    }
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return err(StatusCode::NOT_FOUND, "Not found");
+    }
+    let (release, pname) = {
+        let d = c.data.read().await;
+        let Some(p) = d.projects.get(&id) else { return err(StatusCode::NOT_FOUND, "Project not found") };
+        (p.release.clone().unwrap_or_default(), p.name.clone())
+    };
+    let name = B64.decode(&q.n).ok().and_then(|n| String::from_utf8(n).ok()).unwrap_or_else(|| "master.wav".into());
+    let ext = name.rsplit('.').next().unwrap_or("wav").to_lowercase();
+    let tmpdir = c.cfg.dir.join("tmp");
+    let _ = tokio::fs::create_dir_all(&tmpdir).await;
+    let tmp = tmpdir.join(format!("tag-{}.{ext}", rand_hex(8)));
+    if let Err(e) = tokio::fs::copy(c.blob(&hash), &tmp).await {
+        return err(StatusCode::NOT_FOUND, &format!("File is missing on the server ({e})"));
+    }
+    let cover = match release.cover.as_deref() {
+        Some(h) => tokio::fs::read(c.blob(h)).await.ok(),
+        None => None,
+    };
+    let path = tmp.clone();
+    let tagged = tokio::task::spawn_blocking(move || write_release_tags(&path, &release, &pname, cover)).await;
+    if let Ok(Err(e)) | Err(e) = tagged.map_err(|e| e.to_string()) {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("Couldn't write the tags: {e}"));
+    }
+    let Ok(f) = tokio::fs::File::open(&tmp).await else { return err(StatusCode::INTERNAL_SERVER_ERROR, "Can't read the file") };
+    let len = f.metadata().await.map(|m| m.len()).unwrap_or(0);
+    // the open file stays readable after the name is gone, so nothing is left behind
+    let _ = tokio::fs::remove_file(&tmp).await;
+    let body = Body::from_stream(paced(tokio_util::io::ReaderStream::with_capacity(f, 64 * 1024), c.cfg.transfer_bps, c.lane.clone()));
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " ._-()[]".contains(c) { c } else { '_' }).collect();
+    let utf8: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"._-".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{utf8}"))
+        .body(body)
+        .unwrap()
+}
+
+/// Write the release info into an audio file as tags (ID3v2 for WAV/AIFF/MP3, Vorbis comments
+/// for FLAC/OGG, MP4 atoms for M4A), with the cover as front-cover picture.
+fn write_release_tags(path: &std::path::Path, r: &Release, project: &str, cover: Option<Vec<u8>>) -> Result<(), String> {
+    use lofty::config::WriteOptions;
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::{Accessor, ItemKey, Tag, TagType};
+    let mut file = lofty::read_from_path(path).map_err(|e| e.to_string())?;
+    let ft = file.file_type();
+    // WAV's own tag (RIFF INFO) can't hold a cover or ISRC well: use ID3v2 there, like most stores
+    let tt = if ft.supports_tag_type(TagType::Id3v2) && matches!(file.primary_tag_type(), TagType::RiffInfo | TagType::AiffText) {
+        TagType::Id3v2
+    } else {
+        file.primary_tag_type()
+    };
+    if file.tag(tt).is_none() {
+        file.insert_tag(Tag::new(tt));
+    }
+    let tag = file.tag_mut(tt).ok_or("no tag")?;
+    let title = if r.title.trim().is_empty() { project.to_string() } else { r.title.trim().to_string() };
+    tag.set_title(title.clone());
+    tag.set_album(title);
+    let set = |tag: &mut Tag, k: ItemKey, v: &str| {
+        let v = v.trim();
+        if !v.is_empty() {
+            tag.insert_text(k, v.to_string());
+        }
+    };
+    if !r.artists.trim().is_empty() {
+        tag.set_artist(r.artists.trim().to_string());
+        set(tag, ItemKey::AlbumArtist, &r.artists);
+    }
+    if !r.genre.trim().is_empty() {
+        tag.set_genre(r.genre.trim().to_string());
+    }
+    set(tag, ItemKey::Label, &r.label);
+    set(tag, ItemKey::Isrc, &r.isrc);
+    set(tag, ItemKey::Barcode, &r.upc);
+    set(tag, ItemKey::Bpm, &r.bpm);
+    set(tag, ItemKey::InitialKey, &r.key);
+    set(tag, ItemKey::RecordingDate, &r.date);
+    set(tag, ItemKey::MixEngineer, &r.mastered_by);
+    if let Some(y) = r.date.get(0..4).and_then(|y| y.parse::<u32>().ok()) {
+        tag.set_year(y);
+    }
+    if !r.credits.trim().is_empty() {
+        tag.set_comment(r.credits.trim().to_string());
+    }
+    if let Some(img) = cover {
+        let mime = if img.starts_with(&[0x89, b'P', b'N', b'G']) { MimeType::Png } else { MimeType::Jpeg };
+        if !img.starts_with(b"RIFF") {
+            // (WebP covers aren't allowed in most tag formats; those are left out)
+            tag.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(mime), None, img));
+        }
+    }
+    file.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string())
 }
 
 /// Hands out a file stream so that all big transfers together stay under `bps` bytes per
@@ -3418,6 +3562,7 @@ pub fn router(c: SharedCollab, web_dir: PathBuf) -> Router {
         .route("/projects/{id}/release", put(set_release))
         .route("/projects/{id}/cover", put(set_cover).post(set_cover).delete(delete_cover).layer(DefaultBodyLimit::max(MAX_COVER)))
         .route("/covers/{hash}", get(get_cover))
+        .route("/release/{id}/{hash}", get(release_download))
         .route(
             "/projects/{id}/versions/{n}/stems",
             post(upload_version_stem).delete(delete_version_stems).layer(DefaultBodyLimit::max(MAX_AUDIO)),
@@ -3650,5 +3795,44 @@ mod release_tests {
         assert_eq!(release_status(Some(&r)), "mixing");
         assert_eq!(release_status(None), "in progress");
         assert!(Release { video: "javascript:x".into(), ..Default::default() }.clean().is_err());
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+    #[test]
+    fn release_tags_go_into_a_wav() {
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::{Accessor, ItemKey, TagType};
+        let p = std::env::temp_dir().join(format!("crate-tag-{}.wav", rand_hex(4)));
+        // 0.1 s of silence, 16-bit mono 8 kHz
+        let n = 800u32;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + n * 2).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&16000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(n * 2).to_le_bytes());
+        b.extend(std::iter::repeat(0u8).take((n * 2) as usize));
+        std::fs::write(&p, b).unwrap();
+        let r = Release { title: "Drop That".into(), artists: "DJ A & DJ B".into(), isrc: "BEXXX2600001".into(), date: "2026-12-24".into(), genre: "Hardstyle".into(), bpm: "150".into(), ..Default::default() };
+        // a 1×1 PNG as cover
+        let png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 10, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d, 0xb4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82];
+        write_release_tags(&p, &r, "project", Some(png)).unwrap();
+        let f = lofty::read_from_path(&p).unwrap();
+        let t = f.tag(TagType::Id3v2).expect("ID3v2 tag in the WAV");
+        assert_eq!(t.title().as_deref(), Some("Drop That"));
+        assert_eq!(t.artist().as_deref(), Some("DJ A & DJ B"));
+        assert_eq!(t.get_string(&ItemKey::Isrc), Some("BEXXX2600001"));
+        assert_eq!(t.pictures().len(), 1);
+        let _ = std::fs::remove_file(p);
     }
 }

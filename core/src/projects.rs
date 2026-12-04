@@ -411,6 +411,22 @@ pub struct MediaFile {
     pub modified: u64,
 }
 
+/// Keep at least 500 MB (or 2 % of what's being written, if more) free after writing.
+pub fn ensure_space_at(dir: &Path, need: u64) -> Result<(), String> {
+    let Ok(free) = fs4::available_space(dir) else { return Ok(()) }; // unknown: don't block
+    let reserve = (500u64 * 1024 * 1024).max(need / 50);
+    if free < need.saturating_add(reserve) {
+        let gb = |b: u64| b as f64 / 1_073_741_824.0;
+        return Err(format!(
+            "Not enough disk space in {} ({:.1} GB free, {:.2} GB needed + a little room). Free some space or move the history (Settings).",
+            dir.display(),
+            gb(free),
+            gb(need)
+        ));
+    }
+    Ok(())
+}
+
 pub const AUDIO_EXTS: [&str; 7] = ["wav", "mp3", "flac", "ogg", "m4a", "aif", "aiff"];
 
 pub fn is_audio(p: &Path) -> bool {
@@ -603,11 +619,35 @@ impl ProjectStore {
     }
 
     pub fn open(dir: PathBuf) -> ProjectStore {
-        let index = std::fs::read(dir.join("index.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let read = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|b| serde_json::from_slice::<ProjectIndex>(&b).ok());
+        let index = match read("index.json") {
+            Some(i) => i,
+            None => {
+                // damaged or half-written (power cut, full disk): fall back to the last good copy
+                let had = dir.join("index.json").exists();
+                match read("index.json.bak") {
+                    Some(i) => {
+                        if had {
+                            let _ = std::fs::copy(dir.join("index.json"), dir.join("index.json.damaged"));
+                            eprintln!("index.json was damaged; restored the history list from index.json.bak");
+                        }
+                        i
+                    }
+                    None => ProjectIndex::default(),
+                }
+            }
+        };
         ProjectStore { dir, index }
+    }
+
+    /// Free space where the history is kept (None when it can't be told, e.g. some network drives).
+    pub fn free_space(&self) -> Option<u64> {
+        fs4::available_space(&self.dir).ok()
+    }
+
+    /// Refuse to write `need` bytes when that would leave the disk (almost) full.
+    pub fn ensure_space(&self, need: u64) -> Result<(), String> {
+        ensure_space_at(&self.dir, need)
     }
 
     /// Old, uncompressed copies (Crate 0.2–0.4).
@@ -656,6 +696,9 @@ impl ProjectStore {
         let (mut n, mut saved) = (0, 0u64);
         for (i, p) in raw.iter().enumerate() {
             let Some(hash) = p.file_name().and_then(|n| n.to_str()) else { continue };
+            if self.ensure_space(std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).is_err() {
+                break; // try again another time, with more room
+            }
             let Ok(bytes) = std::fs::read(p) else { continue };
             if self.write_blob(hash, &bytes).is_ok() {
                 let packed = std::fs::metadata(self.zst_path(hash)).map(|m| m.len()).unwrap_or(0);
@@ -673,7 +716,11 @@ impl ProjectStore {
         let file = self.dir.join("index.json");
         let tmp = self.dir.join("index.json.tmp");
         let data = serde_json::to_vec(&self.index).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, &data).map_err(|e| format!("Couldn't save the history list ({e}). Is the disk full?"))?;
+        // the previous good list stays as index.json.bak, for when this one ever gets damaged
+        if file.exists() {
+            let _ = std::fs::copy(&file, self.dir.join("index.json.bak"));
+        }
         std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
     }
 
@@ -727,6 +774,7 @@ impl ProjectStore {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let hash = format!("{:x}", Sha256::digest(&bytes));
         let key = path.to_string_lossy().to_string();
+        self.ensure_space(bytes.len() as u64)?;
         if let Some(p) = self.index.projects.get(&key) {
             if p.versions.last().map(|v| v.hash == hash).unwrap_or(false) {
                 return Ok(None);
@@ -976,6 +1024,8 @@ impl ProjectStore {
         if dest.join("index.json").exists() {
             return Err("That folder already holds a Crate history. Pick an empty folder.".into());
         }
+        let total: u64 = walkdir::WalkDir::new(&old).into_iter().filter_map(|e| e.ok()).filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
+        ensure_space_at(dest, total)?;
         let blobs: Vec<PathBuf> = std::fs::read_dir(old.join("blobs"))
             .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_file()).collect())
             .unwrap_or_default();
@@ -1076,6 +1126,31 @@ impl ProjectStore {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    #[test]
+    fn damaged_index_comes_back_from_the_backup() {
+        let d = std::env::temp_dir().join(format!("crate-bak-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut st = ProjectStore::open(d.clone());
+        st.index.folders.push("C:/Music".into());
+        st.save().unwrap();
+        st.save().unwrap(); // second save leaves the first as .bak
+        std::fs::write(d.join("index.json"), b"{ half written").unwrap();
+        let back = ProjectStore::open(d.clone());
+        assert_eq!(back.index.folders, vec!["C:/Music".to_string()]);
+        assert!(d.join("index.json.damaged").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn refuses_writes_that_would_fill_the_disk() {
+        let d = std::env::temp_dir();
+        assert!(ensure_space_at(&d, 1).is_ok());
+        assert!(ensure_space_at(&d, u64::MAX / 4).is_err());
     }
 }
 

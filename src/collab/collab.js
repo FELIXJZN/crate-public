@@ -1481,6 +1481,20 @@ function releaseView(p, queue, opts = {}) {
     const play = el("button", "btn accent", `▶ ${r.date && r.date <= todayStr() ? "Play the release" : "Final master"} (v${queue[Math.max(0, mi)].vn})`);
     play.onclick = () => playItem(queue, Math.max(0, mi));
     btns.append(play);
+    if (opts.editable) {
+      // the final master with title, artists, ISRC, cover… written into the file
+      const dl = el("button", "rel-store", "⤓ Download with tags");
+      dl.title = "The final master with the release info and cover art inside the file, ready for a distributor or your library";
+      dl.onclick = async () => {
+        dl.disabled = true;
+        try {
+          const j = await api("POST", `/projects/${p.id}/play`, { hash: queue[Math.max(0, mi)].hash, download: true, tagged: true });
+          location.href = j.url;
+        } catch (e) { toast(e.message, 5000); }
+        setTimeout(() => (dl.disabled = false), 2000);
+      };
+      btns.append(dl);
+    }
   }
   (r.links || []).forEach((l, i) => {
     const a = el("a", "rel-store" + (i === 0 && !queue.length ? " first" : ""), l.name || "Link");

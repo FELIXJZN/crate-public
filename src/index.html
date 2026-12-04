@@ -13,7 +13,7 @@
 
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">▣</span>
+      <span class="brand-mark"><svg class="crate-mark" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="cmg-app" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8a3d"/><stop offset=".55" stop-color="#ff5a3c"/><stop offset="1" stop-color="#ff2e5a"/></linearGradient></defs><rect x="3" y="3" width="58" height="58" fill="url(#cmg-app)"/><rect x="8" y="8" width="48" height="48" fill="#0b0b0c"/><rect x="14" y="14" width="36" height="36" fill="url(#cmg-app)"/><path d="M14 14 50 50M50 14 14 50" stroke="#0b0b0c" stroke-width="6.5"/></svg></span>
       <span class="brand-name">CRATE</span>
       <span class="brand-sub">projects &amp; collab</span>
     </div>
@@ -84,6 +84,7 @@
         <div class="field"><label class="lbl" for="theme">Theme</label>
         <select id="theme" title="Theme">
         <optgroup label="Crate">
+          <option value="crate-ember">Crate Ember</option>
           <option value="crate">Crate (follows system)</option>
           <option value="crate-light">Crate Light</option>
           <option value="crate-dark">Crate Dark</option>
@@ -108,7 +109,7 @@
       </select>
         </div>
         <label class="check" title="From 1 December to 6 January Crate wears the Christmas theme, then goes back to yours"><input type="checkbox" id="set-seasonal" /> Holiday themes — Christmas look in the holidays</label>
-        <label class="check"><input type="checkbox" id="set-lowpower" /> Low power mode — no blur, shadows or animations (for slower PCs)</label>
+        <label class="check"><input type="checkbox" id="set-lowpower" /> Low power mode — no blur, shadows, snow or animations, lighter waveforms (for slower PCs; on by itself with 4 threads or 4 GB RAM or less)</label>
       </div>
 
       <div class="set-group">
@@ -156,6 +157,14 @@
         </div>
         <p class="hint" id="set-channel-hint">Demo builds are for testing. Picking Stable or Demo offers to switch right away (also back to an older Stable).</p>
         <div id="set-channel-switch" class="channel-switch hidden"></div>
+      </div>
+
+      <div class="set-group">
+        <h3>Audio cache</h3>
+        <p class="hint">Bounces and stems you played from Collab are kept on this PC, so playing them again is instant and works offline.</p>
+        <p class="hint" id="set-cache">…</p>
+        <button id="set-cache-clear" class="btn">Clear the cache</button>
+        <button id="set-logs" class="btn" title="crate.log: crashes and errors, handy when something goes wrong">Open the log folder</button>
       </div>
 
       <div class="set-group">

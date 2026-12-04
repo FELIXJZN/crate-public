@@ -40,6 +40,13 @@ impl Default for Saved {
     }
 }
 
+impl Collab {
+    /// The app's HTTP client (for the audio cache's downloads of signed links).
+    pub fn client(&self) -> &reqwest::Client {
+        &self.http
+    }
+}
+
 pub struct Collab {
     saved: Mutex<Saved>,
     file: PathBuf,
